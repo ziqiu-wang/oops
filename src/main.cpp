@@ -41,6 +41,7 @@ namespace
                      "  --metrics FILE.csv         Final physical and runtime measurements\n"
                      "  --live-frames N             Close live viewer after N frames (0 = unlimited)\n"
                      "  --rebuild-every N           0 = refit only, 1 = always rebuild\n"
+                     "  --adaptive-bvh              Choose granular BVH rebuilds from measured GPU costs\n"
                      "  --dt F --stiffness F --restitution F --box-width F\n"
                      "  --gravity X Y Z            Default: 0 -9.81 0\n"
                      "  --strict-upstream          Original strict boundary predicates\n"
@@ -82,7 +83,7 @@ int main(int argc, char **argv)
         std::string metrics;
         View view = View::Path;
         int samples = 4, liveFrames = 0;
-        bool profile = false;
+        bool profile = false, adaptiveBvh = false;
         // for live output
         bool live = false;
         int displayEvery = 0;
@@ -182,6 +183,7 @@ int main(int argc, char **argv)
             }
             else if (option == "--samples") samples = std::stoi(value());
             else if (option == "--profile") profile = true;
+            else if (option == "--adaptive-bvh") adaptiveBvh = true;
             else if (option == "--metrics") metrics = value();
             else if (option == "--live-frames") liveFrames = std::stoi(value());
             else if (option == "--save-input")
@@ -246,7 +248,10 @@ int main(int argc, char **argv)
             throw std::runtime_error("The dam-break and pool scenes require --physics fluid.");
         if (startsFluid && input.empty() && !fluidScene)
             throw std::runtime_error("Generated fluid scenes are dam-break or pool.");
+        if (startsFluid && adaptiveBvh)
+            throw std::runtime_error("--adaptive-bvh is for granular physics. Fluid uses its neighbor cache to schedule BVH updates.");
 
+        const int bvhSchedule = adaptiveBvh ? -1 : rebuildEvery;
         auto initial = !input.empty() ? loadScene(input)
             : startsFluid ? makeFluidScene(count, scene == "pool", settings) : makeScene(count, scene, seed);
         if (!saveInput.empty())
@@ -294,7 +299,7 @@ int main(int argc, char **argv)
         else
         {
             for (int i = 0; i < warmup; ++i)
-                simulation.step(rebuildEvery);
+                simulation.step(bvhSchedule);
             cudaCheck(cudaDeviceSynchronize());
             simulation.timings = {};
             auto start = std::chrono::steady_clock::now();
@@ -323,6 +328,8 @@ int main(int argc, char **argv)
                 OrbitCamera orbit = simulation.defaultCamera();
                 PanelState panel;
                 panel.displayEvery = displayEvery ? displayEvery : (startsFluid ? 4 : 50);
+                panel.adaptiveBvh = adaptiveBvh;
+                bool initialIsFluid = startsFluid;
                 panel.pending = settings;
                 panel.view = int(view);
                 panel.samples = samples;
@@ -332,6 +339,12 @@ int main(int argc, char **argv)
                 std::string recordDir;
                 bool wasRecording = false;
                 std::vector<uint32_t> frame;
+                auto applyMaterial = [&] {
+                    simulation.settings = panel.pending;
+                    if (!hasGranularContacts(panel.pending.physics))
+                        simulation.settings.rollingResistance = false;
+                    simulation.response = panel.pending.physics == Physics::Mochi ? response : Response::Contacts;
+                };
                 // -----
                 while (!window.shouldClose())
                 {
@@ -342,10 +355,8 @@ int main(int argc, char **argv)
                     if (panel.resetRequested)
                     {
                         bool wasFluid = simulation.settings.physics == Physics::Fluid;
-                        simulation.settings = panel.pending;
-                        if (!hasGranularContacts(panel.pending.physics)) simulation.settings.rollingResistance = false;
-                        simulation.response = panel.pending.physics == Physics::Mochi ? response : Response::Contacts;
-                        if (panel.pending.physics == Physics::Fluid && !startsFluid) {
+                        applyMaterial();
+                        if (panel.pending.physics == Physics::Fluid && !initialIsFluid) {
                             auto fluidInitial = makeFluidScene(int(initial.size()), false, panel.pending);
                             if (morton) mortonSort(fluidInitial);
                             simulation.upload(fluidInitial);
@@ -356,6 +367,36 @@ int main(int argc, char **argv)
                         stepCount = 0;
                         panel.diagnostics = {};
                         panel.resetRequested = false;
+                    }
+                    if (panel.applySceneRequested)
+                    {
+                        panel.applySceneRequested = false;
+                        auto generated = makeScene(panel.scene);
+                        if (generated.empty())
+                        {
+                            panel.sceneStatus = "No grains fit: check that the blocks are inside the box.";
+                        }
+                        else
+                        {
+                            initial = std::move(generated);
+                            initialIsFluid = false;
+                            applyMaterial();
+                            simulation.settings.boxWidth = panel.scene.boxWidth;
+                            simulation.settings.stiffness = panel.scene.stiffness;
+                            simulation.settings.dt = std::min(0.0004f, stableDt(initial, panel.scene.stiffness));
+                            // Reset copies panel.pending into the simulation, so keep the scene's values there.
+                            panel.pending.boxWidth = simulation.settings.boxWidth;
+                            panel.pending.stiffness = simulation.settings.stiffness;
+                            panel.pending.dt = simulation.settings.dt;
+                            simulation.resize(initial);
+                            stepCount = 0;
+                            panel.diagnostics = {};
+                            orbit = simulation.defaultCamera();
+                            char status[96];
+                            std::snprintf(status, sizeof(status), "%d grains, dt = %.1e s",
+                                          int(initial.size()), simulation.settings.dt);
+                            panel.sceneStatus = status;
+                        }
                     }
                     if (panel.recording && !wasRecording)
                     {
@@ -378,7 +419,8 @@ int main(int argc, char **argv)
 
                     for (int i = 0; i < stepsThisFrame; ++i)
                     {
-                        simulation.step(rebuildEvery);
+                        const bool adaptive = panel.adaptiveBvh && simulation.settings.physics != Physics::Fluid;
+                        simulation.step(adaptive ? -1 : rebuildEvery);
                         afterStep();
                     }
                     if (panel.advancedStats)
@@ -435,7 +477,7 @@ int main(int argc, char **argv)
             {
                 for (int i = 0; i < steps; ++i)
                 {
-                    simulation.step(rebuildEvery);
+                    simulation.step(bvhSchedule);
                     afterStep();
                 }
             }

@@ -58,12 +58,24 @@ void cpuTests() {
     ContactState old;
     old.displacement = Vec3(0.01f, 0.01f, 0.f);
     auto rotated = evaluateContact(Vec3(0.f, 1.f, 0.f), 0.1f, 0.5f, Vec3(0.f),
-        Vec3(0.f), 0.5f, 0.5f, old, s, parameters, 0.f);
+        Vec3(0.f), 0.5f, 0.5f, old, s, parameters, 0.f, s.friction);
     expectNear(rotated.state.displacement, Vec3(std::sqrt(0.0002f), 0.f, 0.f), "history frame transport");
     s.boxWidth = 1.f;
     a = grain(Vec3(0.5f, 0.49f, 0.5f), Vec3(1.f, 0.f, 0.f));
     auto rolling = wallContact(a, Vec3(0.f, 0.f, -2.f), 2, {}, s, parameters, s.dt);
     expectNear(rolling.state.tangentialForce, Vec3(0.f), "pure rolling has no surface slip");
+    auto floorSlip = [&] { return wallContact(a, Vec3(0.f), 2, {}, s, parameters, s.dt).state.tangentialForce; };
+    expectNear(floorSlip(), Vec3(-4.f, 0.f, 0.f), "wall inherits sliding friction");
+    s.wallFriction = 0.f;
+    expectNear(floorSlip(), Vec3(0.f), "explicit frictionless wall");
+    a.velocity = Vec3(100.f, 0.f, 0.f);
+    s.friction = 0.f;
+    s.wallFriction = 0.2f;
+    expectNear(floorSlip(), Vec3(-2.f, 0.f, 0.f), "wall friction independent of grain friction");
+    a.position.y = 0.9f;
+    auto smoothGrain = sphereContact(a, grain(Vec3(0.5f, 0.f, 0.5f)), Vec3(0.f), Vec3(0.f), {}, s, parameters, s.dt);
+    expectNear(smoothGrain.state.tangentialForce, Vec3(0.f), "wall override leaves grain friction unchanged");
+    a.position.y = 0.49f;
     s.physics = Physics::Normal;
     a.velocity = Vec3(0.f);
     auto wall = wallContact(a, Vec3(0.f), 2, {}, s, parameters, s.dt);

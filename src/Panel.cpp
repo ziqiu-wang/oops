@@ -1,6 +1,7 @@
 #include "Panel.h"
 #include <algorithm>
 #include <imgui.h>
+#include <cstdio>
 
 namespace oops
 {
@@ -21,7 +22,88 @@ namespace oops
             ImGui::Text("%.1f fps", ImGui::GetIO().Framerate);
             ImGui::End();
         }
-    }
+
+        const char *shapeNames[] = {"Box", "Sphere", "Cylinder"};
+
+        void editBlock(Block &block)
+        {
+            int shape = int(block.shape);
+            if (ImGui::Combo("Shape", &shape, shapeNames, 3))
+                block.shape = Shape(shape);
+            ImGui::DragFloat3("Center", &block.center.x, 0.005f, 0.f, 3.f, "%.3f");
+            ImGui::DragFloat3("Size", &block.size.x, 0.005f, 0.01f, 3.f, "%.3f");
+            ImGui::SliderFloat("Grain radius", &block.radius, 0.004f, 0.06f, "%.4f",
+                               ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Size spread", &block.spread, 0.f, 0.8f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::DragFloat3("Velocity", &block.velocity.x, 0.05f, -10.f, 10.f, "%.2f");
+        }
+
+        void drawSceneSection(PanelState &state, float uiScale)
+        {
+            ImGui::SeparatorText("Scene");
+            ImGui::PushItemWidth(-100.f * uiScale);
+
+            static const std::vector<Preset> presets = scenePresets();
+            const char *current = state.presetIndex >= 0 ? presets[state.presetIndex].name : "Custom";
+            if (ImGui::BeginCombo("Preset", current))
+            {
+                for (int i = 0; i < int(presets.size()); ++i)
+                {
+                    if (ImGui::Selectable(presets[i].name, i == state.presetIndex))
+                    {
+                        state.presetIndex = i;
+                        state.scene = presets[i].scene;
+                        state.selectedBlock = 0;
+                        state.applySceneRequested = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            auto &blocks = state.scene.blocks;
+            int total = 0;
+            for (int i = 0; i < int(blocks.size()); ++i)
+            {
+                int estimate = estimateCount(blocks[i]);
+                total += estimate;
+                char label[64];
+                std::snprintf(label, sizeof(label), "%d: %s (~%d grains)", i + 1, shapeNames[int(blocks[i].shape)], estimate);
+                if (ImGui::Selectable(label, i == state.selectedBlock))
+                    state.selectedBlock = i;
+            }
+
+            if (ImGui::Button("Add block"))
+            {
+                Block copy = blocks[state.selectedBlock];
+                blocks.push_back(copy);
+                state.selectedBlock = int(blocks.size()) - 1;
+                state.presetIndex = -1;
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(blocks.size() <= 1);
+            if (ImGui::Button("Remove block"))
+            {
+                blocks.erase(blocks.begin() + state.selectedBlock);
+                state.selectedBlock = std::min(state.selectedBlock, int(blocks.size()) - 1);
+                state.presetIndex = -1;
+            }
+            ImGui::EndDisabled();
+
+            ImGui::PushID(state.selectedBlock);
+            editBlock(blocks[state.selectedBlock]);
+            ImGui::PopID();
+
+            ImGui::SliderFloat("Container size", &state.scene.boxWidth, 0.3f, 3.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::TextDisabled("About %d grains in total", total);
+            if (ImGui::Button("Apply scene"))
+                state.applySceneRequested = true;
+            if (!state.sceneStatus.empty())
+                ImGui::TextWrapped("%s", state.sceneStatus.c_str());
+
+            ImGui::PopItemWidth();
+        }
+
+    } // namespace
 
     float drawPanel(Simulation &simulation, PanelState &state, float uiScale)
     {
@@ -76,11 +158,21 @@ namespace oops
 
         ImGui::SliderInt("Steps/frame", &state.displayEvery, 1, 500, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Text("Sim time: %.3f s", simulation.steps * simulation.settings.timeStep());
+        const bool fluid = simulation.settings.physics == Physics::Fluid;
+        ImGui::BeginDisabled(fluid);
+        ImGui::Checkbox("Adaptive BVH", &state.adaptiveBvh);
+        if (fluid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Fluid updates the BVH when its neighbor lists need refreshing.");
+        ImGui::EndDisabled();
 
         ImGui::SeparatorText("Material (apply with Reset)");
         int physics = int(state.pending.physics);
         ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0PBF fluid\0");
         state.pending.physics = Physics(physics);
+        if (state.pending.physics != simulation.settings.physics ||
+            (hasGranularContacts(state.pending.physics) &&
+             state.pending.rollingResistance != simulation.settings.rollingResistance))
+            ImGui::TextColored(ImVec4(1.f, 0.8f, 0.3f, 1.f), "Physics changes pending");
         int walls = state.pending.walls == 63 ? 0 : state.pending.walls == 4 ? 1 : 2;
         ImGui::Combo("Walls", &walls, "Box\0Floor only\0None\0");
         state.pending.walls = walls == 0 ? 63 : walls == 1 ? 4 : 0;
@@ -122,7 +214,6 @@ namespace oops
             }
         }
         ImGui::SeparatorText("Rendering");
-        bool fluid = simulation.settings.physics == Physics::Fluid;
         if (fluid && state.view == 3) state.view = int(View::Preview);
         ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
                                             : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
@@ -138,6 +229,9 @@ namespace oops
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(1.f, 0.3f, 0.3f, 1.f), "REC  %d frames", state.recordedFrames);
         }
+
+        if (state.pending.physics != Physics::Fluid)
+            drawSceneSection(state, uiScale);
 
         // stat buttons
         ImGui::Checkbox("Show FPS", &state.showFps);
