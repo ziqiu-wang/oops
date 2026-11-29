@@ -38,7 +38,8 @@ namespace oops
 
     void Simulation::computeForces()
     {
-        if (settings.physics != Physics::Mochi) {
+        if (fluid_) return;
+        if (hasGranularContacts(settings.physics)) {
             // Preserve cached half-step forces. Inspection must not change the next kick.
             if (!forcesReady_) granularForces(false);
             return;
@@ -66,7 +67,14 @@ namespace oops
 
     void Simulation::step(int rebuildEvery)
     {
-        if (settings.physics != Physics::Mochi) {
+        if (fluid_) {
+            ++steps;
+            fluid_->step(particles_.data(), settings, *backend_, rebuildEvery > 0 && steps % rebuildEvery == 0,
+                         profile, timings);
+            fluidRenderDirty_ = true;
+            return;
+        }
+        if (hasGranularContacts(settings.physics)) {
             computeForces();
             auto start = Clock::now();
             kickDrift(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
@@ -104,12 +112,19 @@ namespace oops
     {
         if (particles.size() != particles_.size())
             throw std::runtime_error("upload() keeps particle IDs and count fixed.");
+        if (settings.physics == Physics::Fluid)
+            fluid_ = std::make_unique<FluidSolver>(particles, settings, *backend_);
+        else {
+            fluid_.reset();
+            backend_->setNeighborRadius(0.f);
+        }
+        fluidRenderDirty_ = false;
         particles_.upload(particles);
         forces_.clear();
         oldAccelerations_.clear();
         history_.reset();
         forcesReady_ = false;
-        if (settings.physics != Physics::Mochi) {
+        if (hasGranularContacts(settings.physics)) {
             if (response != Response::Contacts)
                 throw std::runtime_error("Granular physics requires --response contacts.");
             omega_.resize(particles.size());
@@ -125,7 +140,7 @@ namespace oops
         backend_->update(true);
         steps = 0;
         timings = {};
-        if (settings.physics != Physics::Mochi) {
+        if (hasGranularContacts(settings.physics)) {
             computeForces();
             cudaCheck(cudaDeviceSynchronize());
             timings = {};
@@ -134,9 +149,14 @@ namespace oops
 
     std::vector<Contact> Simulation::contacts()
     {
+        if (fluid_) return {};
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         backend_->findContacts(settings);
         return backend_->contacts();
+    }
+
+    bool Simulation::validateFluidNeighbors() {
+        return fluid_->validateNeighbors(particles_.data(), *backend_);
     }
 
     OrbitCamera Simulation::defaultCamera() const
@@ -148,18 +168,26 @@ namespace oops
         return OrbitCamera(eye, target, 0.45f);
     }
 
+    void Simulation::prepareRender() {
+        View display = fluid_ && view == View::Contacts ? View::Preview : view;
+        backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr);
+        if (settings.physics != Physics::Mochi) backend_->waitForCuda();
+        if (fluidRenderDirty_) {
+            backend_->update(false);
+            fluidRenderDirty_ = false;
+        }
+    }
+
     std::vector<uint32_t> Simulation::render(int width, int height, int samples)
     {
-        backend_->setView(view, settings.physics == Physics::Mochi ? nullptr : contactFlags_.data());
-        if (settings.physics != Physics::Mochi) backend_->waitForCuda();
+        prepareRender();
         return backend_->render(defaultCamera().camera(), width, height, samples);
     }
 
     void Simulation::renderTo(uint32_t *devicePixels, const Camera &camera,
                               int width, int height, int samples)
     {
-        backend_->setView(view, settings.physics == Physics::Mochi ? nullptr : contactFlags_.data());
-        if (settings.physics != Physics::Mochi) backend_->waitForCuda();
+        prepareRender();
         backend_->renderTo(camera, devicePixels, width, height, samples);
     }
 
@@ -184,13 +212,14 @@ namespace oops
     Diagnostics Simulation::diagnostics() {
         Diagnostics result;
         auto state = particles();
-        auto angular = omega_.download();
+        bool granular = hasGranularContacts(settings.physics);
+        auto angular = granular ? omega_.download() : std::vector<Vec3>{};
         for (size_t i = 0; i < state.size(); ++i) {
             const auto& p = state[i];
             float speed2 = dot(p.velocity, p.velocity);
             result.maximumSpeed = std::max(result.maximumSpeed, std::sqrt(speed2));
             result.kineticEnergy += 0.5 * p.mass * speed2;
-            if (settings.physics != Physics::Mochi)
+            if (granular)
             {
                 result.kineticEnergy += 0.2 * p.mass * p.radius * p.radius * dot(angular[i], angular[i]);
                 result.maximumAngularSpeed = std::max(result.maximumAngularSpeed, length(angular[i]));
@@ -203,7 +232,8 @@ namespace oops
                 result.rollingYielding += contact.rollingYielding;
             }
         };
-        if (settings.physics == Physics::Mochi) result.contacts = unsigned(contacts().size());
+        if (fluid_) fluid_->diagnostics(result);
+        else if (settings.physics == Physics::Mochi) result.contacts = unsigned(contacts().size());
         else {
             for (auto contact : contactStates()) addState(contact.state);
             for (auto contact : wallStates()) addState(contact);
@@ -213,7 +243,7 @@ namespace oops
     }
 
     void Simulation::saveGranularState(const std::string& path) const {
-        if (settings.physics == Physics::Mochi) return;
+        if (!hasGranularContacts(settings.physics)) return;
         auto angular = angularVelocities();
         auto torque = torques();
         std::ofstream rotation(path + ".rotation.csv");

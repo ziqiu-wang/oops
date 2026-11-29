@@ -39,8 +39,8 @@ namespace oops
         int height() const { return height_; }
         bool minimized() const { return width_ == 0 || height_ == 0; }
 
-        void beginUi();
-        void setLeftInset(int pixels) { leftInset_ = pixels; }
+        float beginUi(float zoom);
+        void setLeftInset(float width);
 
     private:
         int width_, height_;

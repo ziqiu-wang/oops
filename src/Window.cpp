@@ -8,6 +8,7 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <algorithm>
+#include <cmath>
 #include "Window.h"
 
 namespace oops
@@ -15,6 +16,8 @@ namespace oops
 
     namespace
     {
+        constexpr float atlasFontSize = 49.f;
+
         const char *vertexSource = R"(
 #version 330 core
 out vec2 uv;
@@ -111,6 +114,12 @@ void main() { color = texture(image, uv); }
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        ImFontAtlas *fonts = ImGui::GetIO().Fonts;
+        fonts->AddFontDefault();
+        // Keep a larger atlas font for zoomed controls without rebuilding it on resize.
+        ImFontConfig font;
+        font.SizePixels = atlasFontSize;
+        fonts->AddFontDefault(&font);
         ImGui_ImplGlfw_InitForOpenGL(window_, true);
         ImGui_ImplOpenGL3_Init("#version 330");
     }
@@ -252,11 +261,29 @@ void main() { color = texture(image, uv); }
         readInput();
     }
 
-    void Window::beginUi()
+    float Window::beginUi(float zoom)
     {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
+
+        ImGuiIO &io = ImGui::GetIO();
+        const float windowScale = std::min({io.DisplaySize.x / 800.f, io.DisplaySize.y / 600.f, 2.5f});
+        const float scale = std::max(0.75f, windowScale * zoom);
+        io.FontDefault = io.Fonts->Fonts[scale > 1.f ? 1 : 0];
+        io.FontGlobalScale = 13.f * scale / io.FontDefault->FontSize;
+
+        static const ImGuiStyle defaultStyle;
+        ImGuiStyle &style = ImGui::GetStyle();
+        style = defaultStyle;
+        style.ScaleAllSizes(scale);
+
         ImGui::NewFrame();
+        return scale;
+    }
+
+    void Window::setLeftInset(float width)
+    {
+        leftInset_ = int(std::lround(width * ImGui::GetIO().DisplayFramebufferScale.x));
     }
 
 }

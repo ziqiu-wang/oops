@@ -53,7 +53,7 @@ embed_ptx(OUTPUT_TARGET mochi_ptx
     PTX_LINK_LIBRARIES owl::owl
     SOURCES src/OptixPrograms.cu)
 
-add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/Simulation.cpp src/Render.cpp)
+add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/FluidSolver.cu src/Simulation.cpp src/Render.cpp)
 target_link_libraries(oops_gpu PUBLIC oops_common owl::owl CUDA::cudart PRIVATE mochi_ptx stb_image)
 
 add_library(oops_window src/Window.cpp)
@@ -80,6 +80,9 @@ if(BUILD_TESTING)
     target_link_libraries(granular_tests PRIVATE oops_gpu)
     add_test(NAME granular_cpu COMMAND granular_tests --cpu-only)
     add_test(NAME granular_gpu COMMAND granular_tests)
+    add_executable(fluid_tests tests/fluid.cpp)
+    target_link_libraries(fluid_tests PRIVATE oops_gpu)
+    add_test(NAME fluid_gpu COMMAND fluid_tests)
 endif()
 
 option(MOCHI_BUILD_UPSTREAM "Build a harness around the authors' original kernels" OFF)

@@ -1,4 +1,5 @@
 #include "Panel.h"
+#include <algorithm>
 #include <imgui.h>
 
 namespace oops
@@ -6,10 +7,10 @@ namespace oops
 
     namespace
     {
-        void drawFpsOverlay()
+        void drawFpsOverlay(float uiScale)
         {
             const ImGuiViewport *vp = ImGui::GetMainViewport();
-            const float pad = 10.f;
+            const float pad = 10.f * uiScale;
             ImVec2 pos(vp->WorkPos.x + vp->WorkSize.x - pad, vp->WorkPos.y + pad);
             ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(1.f, 0.f));
             ImGui::SetNextWindowBgAlpha(0.35f);
@@ -22,7 +23,7 @@ namespace oops
         }
     }
 
-    void drawPanel(Simulation &simulation, PanelState &state)
+    float drawPanel(Simulation &simulation, PanelState &state, float uiScale)
     {
         // pausing from space regardless of open
         if (!ImGui::GetIO().WantCaptureKeyboard && ImGui::IsKeyPressed(ImGuiKey_Space, false))
@@ -32,7 +33,7 @@ namespace oops
         // fps at top right
         if (state.showFps)
         {
-            drawFpsOverlay();
+            drawFpsOverlay(uiScale);
         }
         const ImGuiViewport *vp = ImGui::GetMainViewport();
         const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
@@ -44,21 +45,23 @@ namespace oops
             if (ImGui::Button(">>"))
                 state.open = true;
             ImGui::End();
-            return;
+            return 0.f;
         }
 
+        const float width = std::min(320.f * uiScale, 0.65f * vp->WorkSize.x);
         ImGui::SetNextWindowPos(vp->WorkPos, ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(state.width, vp->WorkSize.y), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(width, vp->WorkSize.y), ImGuiCond_Always);
         ImGui::Begin("Settings", nullptr, fixed);
         if (ImGui::Button("<<"))
             state.open = false;
         ImGui::SameLine();
         ImGui::TextUnformatted("Settings");
         ImGui::Separator();
+        ImGui::Combo("Panel zoom", &state.zoomIndex, "75%\0" "100%\0" "125%\0" "150%\0");
 
         // playback buttons
         ImGui::SeparatorText("Playback");
-        if (ImGui::Button(state.paused ? "Play" : "Pause", ImVec2(60, 0)))
+        if (ImGui::Button(state.paused ? "Play" : "Pause", ImVec2(60.f * uiScale, 0)))
             state.paused = !state.paused;
         ImGui::SameLine();
         ImGui::BeginDisabled(!state.paused);
@@ -72,46 +75,63 @@ namespace oops
             state.resetRequested = true;
 
         ImGui::SliderInt("Steps/frame", &state.displayEvery, 1, 500, "%d", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::Text("Sim time: %.3f s", simulation.steps * simulation.settings.dt);
+        ImGui::Text("Sim time: %.3f s", simulation.steps * simulation.settings.timeStep());
 
         ImGui::SeparatorText("Material (apply with Reset)");
         int physics = int(state.pending.physics);
-        ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0");
+        ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0PBF fluid\0");
         state.pending.physics = Physics(physics);
-        ImGui::SliderFloat("Friction", &state.pending.friction, 0.f, 1.5f);
-        ImGui::SliderFloat("k_t / k_n", &state.pending.tangentialStiffness, 0.05f, 1.f);
-        ImGui::SliderFloat("Tangential damping", &state.pending.tangentialDamping, 0.f, 3.f);
-        ImGui::SliderFloat("Restitution", &state.pending.restitution, 0.f, 1.f);
         int walls = state.pending.walls == 63 ? 0 : state.pending.walls == 4 ? 1 : 2;
         ImGui::Combo("Walls", &walls, "Box\0Floor only\0None\0");
         state.pending.walls = walls == 0 ? 63 : walls == 1 ? 4 : 0;
-        ImGui::SeparatorText("Rolling resistance (apply with Reset)");
-        bool legacy = state.pending.physics == Physics::Mochi;
-        if (legacy) state.pending.rollingResistance = false;
-        ImGui::BeginDisabled(legacy);
-        ImGui::Checkbox("Enable rolling resistance", &state.pending.rollingResistance);
-        ImGui::BeginDisabled(!state.pending.rollingResistance);
-        ImGui::PushItemWidth(145.f);
-        ImGui::SliderFloat("Rolling coefficient", &state.pending.rollingFriction, 0.f, 1.f,
-                           "%.3f", ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Torque limit: coefficient x normal load x effective radius.");
-        ImGui::SliderFloat("k_r / k_n", &state.pending.rollingStiffness, 0.001f, 1.f,
-                           "%.3f", ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rolling spring stiffness relative to normal stiffness.");
-        ImGui::SliderFloat("Rolling damping", &state.pending.rollingDamping, 0.f, 2.f,
-                           "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Damping ratio for rolling motion, independent of restitution.");
-        ImGui::PopItemWidth();
-        ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        if (legacy) ImGui::TextDisabled("Select a new granular model to enable.");
+        if (state.pending.physics == Physics::Fluid) {
+            ImGui::PushItemWidth(145.f * uiScale);
+            ImGui::SliderFloat("Timestep (s)", &state.pending.fluid.dt, 0.0001f, 0.02f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderInt("Density iterations", &state.pending.fluid.iterations, 1, 12, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Fluid smoothing", &state.pending.fluid.smoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Wall smoothing", &state.pending.fluid.wallSmoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slows fluid motion along nearby walls.");
+            ImGui::PopItemWidth();
+        } else {
+            ImGui::SliderFloat("Restitution", &state.pending.restitution, 0.f, 1.f);
+            if (hasGranularContacts(state.pending.physics)) {
+                ImGui::BeginDisabled(state.pending.physics == Physics::Normal);
+                ImGui::PushItemWidth(145.f * uiScale);
+                ImGui::SliderFloat("Particle friction", &state.pending.friction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                bool inherit = state.pending.wallFriction < 0.f;
+                if (ImGui::Checkbox("Match particle friction at walls", &inherit))
+                    state.pending.wallFriction = inherit ? -1.f : state.pending.friction;
+                if (!inherit) ImGui::SliderFloat("Wall friction", &state.pending.wallFriction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("k_t / k_n", &state.pending.tangentialStiffness, 0.05f, 1.f);
+                ImGui::SliderFloat("Tangential damping", &state.pending.tangentialDamping, 0.f, 3.f);
+                ImGui::EndDisabled();
+                ImGui::SeparatorText("Rolling resistance (apply with Reset)");
+                ImGui::Checkbox("Enable rolling resistance", &state.pending.rollingResistance);
+                ImGui::BeginDisabled(!state.pending.rollingResistance);
+                ImGui::SliderFloat("Rolling coefficient", &state.pending.rollingFriction, 0.f, 1.f,
+                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Torque limit: coefficient x normal load x effective radius.");
+                ImGui::SliderFloat("k_r / k_n", &state.pending.rollingStiffness, 0.001f, 1.f,
+                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rolling spring stiffness relative to normal stiffness.");
+                ImGui::SliderFloat("Rolling damping", &state.pending.rollingDamping, 0.f, 2.f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Damping ratio for rolling motion, independent of restitution.");
+                ImGui::EndDisabled();
+                ImGui::PopItemWidth();
+            }
+        }
         ImGui::SeparatorText("Rendering");
-        ImGui::Combo("View", &state.view, "Path traced\0Stable preview\0Particle speed\0Contact state\0");
+        bool fluid = simulation.settings.physics == Physics::Fluid;
+        if (fluid && state.view == 3) state.view = int(View::Preview);
+        ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
+                                            : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
-        if (state.view == 3) ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
+        if (state.view == 3)
+            ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
 
         ImGui::SeparatorText("Record");
-        if (ImGui::Button(state.recording ? "Stop" : "Record", ImVec2(60, 0)))
+        if (ImGui::Button(state.recording ? "Stop" : "Record", ImVec2(60.f * uiScale, 0)))
             state.recording = !state.recording;
         if (state.recording)
         {
@@ -131,14 +151,21 @@ namespace oops
             // ImGui::Text("Steps this frame: %d", state.stepsThisFrame);
             // ImGui::Text("Steps/s: %.0f", state.stepsPerSecond);
             ImGui::Text("Real-time: %.2fx", state.realtimeFactor);
-            ImGui::Text("Contacts: %u (%u sliding)", state.diagnostics.contacts, state.diagnostics.sliding);
             ImGui::Text("Max speed: %.5f", state.diagnostics.maximumSpeed);
-            ImGui::Text("Max spin: %.5f rad/s", state.diagnostics.maximumAngularSpeed);
-            ImGui::Text("Rolling limit: %u contacts", state.diagnostics.rollingYielding);
             ImGui::Text("Kinetic energy: %.6f", state.diagnostics.kineticEnergy);
-            ImGui::Text("Contact storage: %.2f MiB", state.diagnostics.historyBytes / (1024. * 1024.));
+            if (fluid) {
+                ImGui::Text("Compression: %.2f%% mean, %.2f%% max", 100.f * state.diagnostics.meanCompression,
+                            100.f * state.diagnostics.maxCompression);
+                ImGui::Text("Mean fluid neighbors: %.1f", state.diagnostics.meanFluidNeighbors);
+                ImGui::Text("Neighbor searches: %u", state.diagnostics.neighborBuilds);
+            } else {
+                ImGui::Text("Contacts: %u (%u sliding)", state.diagnostics.contacts, state.diagnostics.sliding);
+                ImGui::Text("Max spin: %.5f rad/s", state.diagnostics.maximumAngularSpeed);
+                ImGui::Text("Rolling limit: %u contacts", state.diagnostics.rollingYielding);
+                ImGui::Text("Contact storage: %.2f MiB", state.diagnostics.historyBytes / (1024. * 1024.));
+            }
             ImGui::PlotLines("Frame ms", state.frameHistory, 120, state.historyIndex,
-                             nullptr, 0.f, 50.f, ImVec2(0, 60));
+                             nullptr, 0.f, 50.f, ImVec2(0, 60.f * uiScale));
             ImGui::Checkbox("Profile phases (slower)", &state.profilePhases);
             if (state.profilePhases)
             {
@@ -154,7 +181,9 @@ namespace oops
             ImGui::Unindent();
         }
 
+        const float inset = ImGui::GetWindowWidth();
         ImGui::End();
+        return inset;
     }
 
 }

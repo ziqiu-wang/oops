@@ -30,7 +30,7 @@ std::vector<Contact> referenceContacts(const std::vector<Particle>& particles, b
 }
 
 std::vector<Vec3> referenceForces(const std::vector<Particle>& particles, const Settings& settings) {
-    if (settings.physics != Physics::Mochi) {
+    if (hasGranularContacts(settings.physics)) {
         ReferenceGranularSimulation simulation(particles, settings);
         simulation.computeForces();
         return simulation.forces;

@@ -59,6 +59,28 @@ std::vector<Particle> loadScene(const std::string& path) {
     return particles;
 }
 
+std::vector<Particle> makeFluidScene(int count, bool pool, const Settings& settings) {
+    int side = std::min(count, int(std::ceil(std::cbrt(double(count) * (pool ? 4. : 1.)))));
+    int layers = 1 + (count - 1) / (side * side);
+    float width = settings.boxWidth > 0.f ? settings.boxWidth : 1.f;
+    float spacing = settings.fluid.spacing;
+    if (spacing == 0.f)
+        spacing = width * std::min(0.04f, (pool ? 0.8f : 0.46f) / std::max(side, layers));
+    if (spacing * std::max(side, layers) > width && settings.boxWidth > 0.f && settings.walls == 63)
+        throw std::runtime_error("Fluid spacing and count do not fit inside the box.");
+
+    float centered = 0.5f * (width - side * spacing);
+    Vec3 origin(pool ? centered : 0.f, 0.f, centered);
+    float mass = settings.fluid.restDensity * spacing * spacing * spacing;
+    std::vector<Particle> particles;
+    particles.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        Vec3 cell(float(i % side), float(i / (side * side)), float((i / side) % side));
+        particles.push_back({origin + spacing * (cell + Vec3(0.5f)), 0.33f * spacing, Vec3(0.f), mass});
+    }
+    return particles;
+}
+
 void saveScene(const std::string& path, const std::vector<Particle>& particles) {
     std::ofstream file(path);
     if (!file) throw std::runtime_error("Could not write scene: " + path);

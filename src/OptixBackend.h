@@ -18,6 +18,8 @@ public:
     void waitForCuda(); // Order default-stream physics before OWL's two streams.
     void setView(View view, const unsigned* contactFlags = nullptr);
     unsigned findContacts(const Settings& settings);
+    void setNeighborRadius(float radius);
+    unsigned findNeighbors(float radius);
     void accumulateForces(Vec3* forces, const Settings& settings);
     std::vector<Contact> contacts() const;
     const Contact* deviceContacts() const { return contacts_.data(); }
@@ -25,6 +27,7 @@ public:
     void renderTo(const Camera& camera, uint32_t* devicePixels, int width, int height, int samples);
 
 private:
+    unsigned findPairs();
     struct Impl;
     std::unique_ptr<Impl> impl_;
     DeviceBuffer<Contact> contacts_;

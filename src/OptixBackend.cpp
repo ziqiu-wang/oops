@@ -11,6 +11,7 @@ namespace oops {
 struct OptixBackend::Impl {
     OWLContext context;
     OWLGroup geometryGroup, world;
+    OWLGeom geometry;
     OWLRayGen query, image;
     OWLParams params;
     cudaEvent_t cudaReady, accelReady;
@@ -23,6 +24,7 @@ struct OptixBackend::Impl {
         OWLModule module = owlModuleCreate(context, OptixPrograms_ptx);
         OWLVarDecl geometryVars[] = {
             {"particles", OWL_RAW_POINTER, OWL_OFFSETOF(GeometryData, particles)},
+            {"neighborRadius", OWL_FLOAT, OWL_OFFSETOF(GeometryData, neighborRadius)},
             {nullptr}
         };
         OWLGeomType type = owlGeomTypeCreate(context, OWL_GEOMETRY_USER,
@@ -40,9 +42,10 @@ struct OptixBackend::Impl {
         params = owlParamsCreate(context, sizeof(LaunchData), paramsVars, -1);
         owlBuildPrograms(context);
 
-        OWLGeom geometry = owlGeomCreate(context, type);
+        geometry = owlGeomCreate(context, type);
         owlGeomSetPrimCount(geometry, count);
         owlGeomSetPointer(geometry, "particles", particles);
+        owlGeomSet1f(geometry, "neighborRadius", 0.f);
         unsigned flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
         geometryGroup = owlUserGeomGroupCreate(context, 1, &geometry, flags);
         owlGroupBuildAccel(geometryGroup);
@@ -100,8 +103,23 @@ void OptixBackend::update(bool rebuild) {
 }
 
 unsigned OptixBackend::findContacts(const Settings& settings) {
-    if (contacts_.size() == 0) contacts_.resize(initialCapacity_);
     launch_.settings = settings;
+    return findPairs();
+}
+
+void OptixBackend::setNeighborRadius(float radius) {
+    owlGeomSet1f(impl_->geometry, "neighborRadius", radius);
+}
+
+unsigned OptixBackend::findNeighbors(float radius) {
+    launch_.neighborRadius = radius;
+    unsigned count = findPairs();
+    launch_.neighborRadius = 0.f;
+    return count;
+}
+
+unsigned OptixBackend::findPairs() {
+    if (contacts_.size() == 0) contacts_.resize(initialCapacity_);
     launch_.emitContacts = true;
     launch_.contactCount = counter_.data();
     for (;;) {

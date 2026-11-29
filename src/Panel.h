@@ -6,7 +6,7 @@ namespace oops
 
     struct PanelState
     {
-        float width = 320.f;
+        int zoomIndex = 1;
         int displayEvery = 50;
 
         bool open = true;
@@ -36,11 +36,6 @@ namespace oops
         int recordedFrames = 0;
     };
 
-    void drawPanel(Simulation &simulation, PanelState &state);
-
-    inline int panelInset(const PanelState &s)
-    {
-        return s.open ? int(s.width) : 0;
-    }
+    float drawPanel(Simulation &simulation, PanelState &state, float uiScale);
 
 }

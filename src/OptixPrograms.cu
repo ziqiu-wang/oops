@@ -8,9 +8,11 @@ using namespace oops;
 DECLARE_OPTIX_LAUNCH_PARAMS(LaunchData)
 
 OPTIX_BOUNDS_PROGRAM(proxyBounds)(const void* data, owl::box3f& bounds, int id) {
-    Particle p = static_cast<const GeometryData*>(data)->particles[id];
-    Vec3 lower = p.position - 2.f * p.radius;
-    Vec3 upper = p.position + 2.f * p.radius;
+    const auto& geometry = *static_cast<const GeometryData*>(data);
+    Particle p = geometry.particles[id];
+    float radius = fmaxf(2.f * p.radius, geometry.neighborRadius);
+    Vec3 lower = p.position - radius;
+    Vec3 upper = p.position + radius;
     for (int axis = 0; axis < 3; ++axis) {
         lower[axis] = nextafterf(lower[axis], -CUDART_INF_F);
         upper[axis] = nextafterf(upper[axis], CUDART_INF_F);
@@ -34,7 +36,10 @@ OPTIX_INTERSECT_PROGRAM(collision)() {
     Vec3 difference = b.position - a.position;
     float d2 = dot(difference, difference);
 
-    if (data.settings.strictUpstream) {
+    bool fluidQuery = data.neighborRadius > 0.f;
+    if (fluidQuery) {
+        if (d2 > data.neighborRadius * data.neighborRadius) return;
+    } else if (data.settings.strictUpstream) {
         float distance = sqrtf(d2);
         if (!(2.f * b.radius - distance > 0.f
               && a.radius + b.radius - distance > 0.f
@@ -49,7 +54,7 @@ OPTIX_INTERSECT_PROGRAM(collision)() {
     if (data.emitContacts) {
         unsigned slot = atomicAdd(data.contactCount, 1u);
         if (slot < data.capacity)
-            data.contacts[slot] = i < j ? Contact{i, j} : Contact{j, i};
+            data.contacts[slot] = fluidQuery || i < j ? Contact{i, j} : Contact{j, i};
     } else {
         Vec3 force = contactForce(a, b, data.contact);
         addForce(data.forces + i, force);

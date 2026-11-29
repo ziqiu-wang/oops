@@ -5,7 +5,7 @@
 
 namespace oops {
 
-struct GeometryData { Particle* particles; };
+struct GeometryData { Particle* particles; float neighborRadius; };
 
 struct Camera {
     Vec3 origin, forward, right, up;
@@ -19,6 +19,7 @@ struct LaunchData {
     unsigned* contactCount = nullptr;
     unsigned capacity = 0;
     bool emitContacts = false;
+    float neighborRadius = 0.f;
     Settings settings;
     ContactParameters contact;
     uint32_t* pixels = nullptr;

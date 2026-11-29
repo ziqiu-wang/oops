@@ -3,6 +3,7 @@
 #include "OptixBackend.h"
 #include "OrbitCamera.h"
 #include "ContactHistory.h"
+#include "FluidSolver.h"
 #include <memory>
 
 namespace oops {
@@ -17,6 +18,7 @@ public:
     std::vector<Particle> particles() const { return particles_.download(); }
     std::vector<Vec3> forces() const { return forces_.download(); }
     std::vector<Contact> contacts();
+    bool validateFluidNeighbors();
     std::vector<uint32_t> render(int width = 800, int height = 600, int samples = 4);
     void renderTo(uint32_t* devicePixels, const Camera& camera, int width = 800, int height = 600, int samples = 4);
     OrbitCamera defaultCamera() const;
@@ -43,7 +45,10 @@ private:
     DeviceBuffer<ContactState> wallHistory_;
     ContactHistory history_;
     bool forcesReady_ = false;
+    bool fluidRenderDirty_ = false;
+    std::unique_ptr<FluidSolver> fluid_;
     void granularForces(bool advance);
+    void prepareRender();
     std::unique_ptr<OptixBackend> backend_;
 };
 

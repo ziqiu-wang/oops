@@ -3,6 +3,7 @@
 #include "Scene.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -19,14 +20,19 @@ namespace
     void help()
     {
         std::cout << "Mochi sphere simulation (CUDA + OptiX)\n"
-                     "  --live [--display-every N]  Show the simulation in a window (default N = 50)\n"
+                     "  --live [--display-every N]  Open the viewer (50 granular or 4 fluid steps per frame by default)\n"
                      "  --input FILE                x y z radius mass [vx vy vz]\n"
-                     "  --particles N --scene mixed|uniform|clustered|column --seed N\n"
+                     "  --particles N --scene mixed|uniform|clustered|column|dam-break|pool --seed N\n"
                      "  --save-input FILE           Export the generated/input scene\n"
                      "  --steps N --warmup N        Defaults: 1000 steps, no warmup\n"
                      "  --response contacts|fused   Default: contacts\n"
-                     "  --physics mochi|normal|nohistory|history  Default: mochi\n"
-                     "  --friction F --kt-ratio F --tangent-damping F\n"
+                     "  --physics mochi|normal|nohistory|history|fluid  Default: mochi\n"
+                     "  --friction F --wall-friction F --kt-ratio F --tangent-damping F\n"
+                     "  --wall-friction F          Sliding coefficient; -1 inherits --friction (default)\n"
+                     "  --fluid-spacing F --rest-density F --fluid-iterations N\n"
+                     "  --fluid-smoothing F --wall-smoothing F --neighbor-skin F\n"
+                     "  Fluid defaults: dam-break, dt 0.004, 4 iterations, smoothing 0.01, wall drag off\n"
+                     "  Neighbor skin is a fraction of the support radius; 0 refreshes every pass\n"
                      "  --rolling                  Enable SDS history-based rolling resistance\n"
                      "  --rolling-friction F --kr-ratio F --rolling-damping F\n"
                      "  --walls box|floor|none      Default: box\n"
@@ -39,7 +45,7 @@ namespace
                      "  --gravity X Y Z            Default: 0 -9.81 0\n"
                      "  --strict-upstream          Original strict boundary predicates\n"
                      "  --morton                   Original initial particle sorting\n"
-                     "  --validate                 Compare static pairs/forces with CPU and exit\n"
+                     "  --validate                 Compare pairs/forces or fluid neighbors with CPU and exit\n"
                      "  --snapshot FILE            CSV state and FILE.pairs\n"
                      "  --image FILE.png           Render the final state\n"
                      "  --render-every N --render-dir DIR   Export an image sequence\n"
@@ -67,9 +73,11 @@ int main(int argc, char **argv)
     try
     {
         Settings settings;
+        float timestep = settings.dt;
+        bool customTimestep = false;
         Response response = Response::Contacts;
         std::string input, saveInput, snapshot, image, timingFile;
-        std::string scene = "mixed", renderDir = "build/frames";
+        std::string scene, renderDir = "build/frames";
         std::string stateDir = "build/states";
         std::string metrics;
         View view = View::Path;
@@ -77,7 +85,7 @@ int main(int argc, char **argv)
         bool profile = false;
         // for live output
         bool live = false;
-        int displayEvery = 50;
+        int displayEvery = 0;
         // original vars
         int count = 4096, steps = 1000, warmup = 0, rebuildEvery = 0, renderEvery = 0;
         int stateEvery = 0;
@@ -111,8 +119,10 @@ int main(int argc, char **argv)
                 warmup = std::stoi(value());
             else if (option == "--rebuild-every")
                 rebuildEvery = std::stoi(value());
-            else if (option == "--dt")
-                settings.dt = std::stof(value());
+            else if (option == "--dt") {
+                timestep = std::stof(value());
+                customTimestep = true;
+            }
             else if (option == "--stiffness")
                 settings.stiffness = std::stof(value());
             else if (option == "--restitution")
@@ -138,9 +148,17 @@ int main(int argc, char **argv)
                 else if (mode == "normal") settings.physics = Physics::Normal;
                 else if (mode == "nohistory") settings.physics = Physics::NoHistory;
                 else if (mode == "history") settings.physics = Physics::History;
+                else if (mode == "fluid") settings.physics = Physics::Fluid;
                 else throw std::runtime_error("Unknown physics: " + mode);
             }
             else if (option == "--friction") settings.friction = std::stof(value());
+            else if (option == "--wall-friction") settings.wallFriction = std::stof(value());
+            else if (option == "--fluid-spacing") settings.fluid.spacing = std::stof(value());
+            else if (option == "--rest-density") settings.fluid.restDensity = std::stof(value());
+            else if (option == "--fluid-iterations") settings.fluid.iterations = std::stoi(value());
+            else if (option == "--fluid-smoothing") settings.fluid.smoothing = std::stof(value());
+            else if (option == "--wall-smoothing") settings.fluid.wallSmoothing = std::stof(value());
+            else if (option == "--neighbor-skin") settings.fluid.neighborSkin = std::stof(value());
             else if (option == "--kt-ratio") settings.tangentialStiffness = std::stof(value());
             else if (option == "--tangent-damping") settings.tangentialDamping = std::stof(value());
             else if (option == "--rolling") settings.rollingResistance = true;
@@ -191,27 +209,46 @@ int main(int argc, char **argv)
             // for live
             else if (option == "--live")
                 live = true;
-            else if (option == "--display-every")
+            else if (option == "--display-every") {
                 displayEvery = std::stoi(value());
+                if (displayEvery < 1) throw std::runtime_error("Display interval must be positive.");
+            }
             else
                 throw std::runtime_error("Unknown option: " + option);
         }
-        if (count < 1 || steps < 0 || warmup < 0 || rebuildEvery < 0 || renderEvery < 0 || stateEvery < 0 || displayEvery < 1 || !(settings.dt > 0.f) || !(settings.stiffness > 0.f) || !(settings.restitution >= 0.f && settings.restitution <= 1.f))
+        bool startsFluid = settings.physics == Physics::Fluid;
+        if (customTimestep) {
+            if (startsFluid) settings.fluid.dt = timestep;
+            else settings.dt = timestep;
+        }
+        if (count < 1 || steps < 0 || warmup < 0 || rebuildEvery < 0 || renderEvery < 0 || stateEvery < 0 || !(settings.timeStep() > 0.f && std::isfinite(settings.timeStep())) || !(settings.stiffness > 0.f) || !(settings.restitution >= 0.f && settings.restitution <= 1.f))
             throw std::runtime_error("Invalid particle count, timestep, or simulation parameter.");
         if (!(settings.friction >= 0.f) || !(settings.tangentialStiffness > 0.f)
             || !(settings.tangentialDamping >= 0.f) || samples < 1 || liveFrames < 0)
             throw std::runtime_error("Invalid friction, tangential parameter, or sample count.");
-        if (settings.physics != Physics::Mochi && response != Response::Contacts)
+        if (settings.wallFriction != -1.f && !(settings.wallFriction >= 0.f && std::isfinite(settings.wallFriction)))
+            throw std::runtime_error("Wall friction must be nonnegative or -1 to inherit grain friction.");
+        if (!(settings.fluid.spacing >= 0.f && std::isfinite(settings.fluid.spacing))
+            || !(settings.fluid.restDensity > 0.f && std::isfinite(settings.fluid.restDensity)))
+            throw std::runtime_error("Fluid spacing must be nonnegative and rest density positive.");
+        if (hasGranularContacts(settings.physics) && response != Response::Contacts)
             throw std::runtime_error("Granular physics requires --response contacts.");
         if (!(settings.rollingFriction >= 0.f) || !(settings.rollingStiffness > 0.f)
             || !(settings.rollingDamping >= 0.f))
             throw std::runtime_error("Rolling coefficient/damping must be nonnegative and k_r/k_n positive.");
-        if (settings.rollingResistance && settings.physics == Physics::Mochi)
+        if (settings.rollingResistance && !hasGranularContacts(settings.physics))
             throw std::runtime_error("Rolling resistance requires --physics normal, nohistory, or history.");
-        if (scene != "mixed" && scene != "uniform" && scene != "clustered" && scene != "column")
-            throw std::runtime_error("Scene must be mixed, uniform, clustered, or column.");
+        if (scene.empty()) scene = startsFluid ? "dam-break" : "mixed";
+        bool fluidScene = scene == "dam-break" || scene == "pool";
+        if (!fluidScene && scene != "mixed" && scene != "uniform" && scene != "clustered" && scene != "column")
+            throw std::runtime_error("Unknown scene: " + scene);
+        if (fluidScene && !startsFluid)
+            throw std::runtime_error("The dam-break and pool scenes require --physics fluid.");
+        if (startsFluid && input.empty() && !fluidScene)
+            throw std::runtime_error("Generated fluid scenes are dam-break or pool.");
 
-        auto initial = input.empty() ? makeScene(count, scene, seed) : loadScene(input);
+        auto initial = !input.empty() ? loadScene(input)
+            : startsFluid ? makeFluidScene(count, scene == "pool", settings) : makeScene(count, scene, seed);
         if (!saveInput.empty())
         {
             parentDirectory(saveInput);
@@ -225,7 +262,12 @@ int main(int argc, char **argv)
         double measuredWall = 0.;
         int measuredSteps = 0;
 
-        if (validate)
+        if (validate && startsFluid) {
+            bool correct = simulation.validateFluidNeighbors();
+            std::cout << "OptiX fluid neighbors vs CPU: " << (correct ? "PASS\n" : "FAIL\n");
+            if (!correct) return 1;
+        }
+        else if (validate)
         {
             simulation.computeForces();
             auto actual = simulation.contacts();
@@ -280,7 +322,7 @@ int main(int argc, char **argv)
                 Window window(800, 600, "mochi");
                 OrbitCamera orbit = simulation.defaultCamera();
                 PanelState panel;
-                panel.displayEvery = displayEvery;
+                panel.displayEvery = displayEvery ? displayEvery : (startsFluid ? 4 : 50);
                 panel.pending = settings;
                 panel.view = int(view);
                 panel.samples = samples;
@@ -293,16 +335,24 @@ int main(int argc, char **argv)
                 // -----
                 while (!window.shouldClose())
                 {
-                    window.beginUi();
-                    drawPanel(simulation, panel);
-                    window.setLeftInset(panelInset(panel));
+                    const float uiScale = window.beginUi(0.75f + 0.25f * panel.zoomIndex);
+                    window.setLeftInset(drawPanel(simulation, panel, uiScale));
                     simulation.profile = panel.profilePhases;
                     simulation.view = View(panel.view);
                     if (panel.resetRequested)
                     {
+                        bool wasFluid = simulation.settings.physics == Physics::Fluid;
                         simulation.settings = panel.pending;
+                        if (!hasGranularContacts(panel.pending.physics)) simulation.settings.rollingResistance = false;
                         simulation.response = panel.pending.physics == Physics::Mochi ? response : Response::Contacts;
-                        simulation.upload(initial);
+                        if (panel.pending.physics == Physics::Fluid && !startsFluid) {
+                            auto fluidInitial = makeFluidScene(int(initial.size()), false, panel.pending);
+                            if (morton) mortonSort(fluidInitial);
+                            simulation.upload(fluidInitial);
+                        } else {
+                            simulation.upload(initial);
+                        }
+                        if (!wasFluid && panel.pending.physics == Physics::Fluid) panel.displayEvery = std::min(panel.displayEvery, 4);
                         stepCount = 0;
                         panel.diagnostics = {};
                         panel.resetRequested = false;
@@ -358,7 +408,7 @@ int main(int argc, char **argv)
                     if (frameSeconds > 0.f)
                     {
                         smooth(panel.stepsPerSecond, stepsThisFrame / frameSeconds);
-                        panel.realtimeFactor = panel.stepsPerSecond * simulation.settings.dt;
+                        panel.realtimeFactor = panel.stepsPerSecond * simulation.settings.timeStep();
                     }
                     if (panel.advancedStats)
                     {
@@ -441,16 +491,21 @@ int main(int argc, char **argv)
             }
             std::ofstream csv(metrics);
             if (!csv) throw std::runtime_error("Could not write metrics: " + metrics);
-            csv << "physics,particles,steps,dt,simulated_s,wall_ms,realtime_factor,contacts,sliding,max_speed,kinetic_energy,history_bytes,width_x,height,center_y,profiled,rolling,rolling_coefficient,kr_ratio,rolling_damping,max_spin,rolling_yielding\n";
+            csv << "physics,particles,steps,dt,simulated_s,wall_ms,realtime_factor,contacts,sliding,max_speed,kinetic_energy,history_bytes,width_x,height,center_y,profiled,rolling,rolling_coefficient,kr_ratio,rolling_damping,max_spin,rolling_yielding,wall_friction,mean_compression,max_compression,mean_fluid_neighbors,neighbor_builds\n";
+            float dt = simulation.settings.timeStep();
+            float wallFriction = simulation.settings.wallFriction;
             csv << std::setprecision(10) << int(simulation.settings.physics) << ',' << state.size()
-                << ',' << measuredSteps << ',' << simulation.settings.dt << ',' << measuredSteps * double(simulation.settings.dt)
-                << ',' << measuredWall << ',' << (measuredWall > 0 ? measuredSteps * double(simulation.settings.dt) * 1000. / measuredWall : 0.)
+                << ',' << measuredSteps << ',' << dt << ',' << measuredSteps * double(dt)
+                << ',' << measuredWall << ',' << (measuredWall > 0 ? measuredSteps * double(dt) * 1000. / measuredWall : 0.)
                 << ',' << diagnostics.contacts << ',' << diagnostics.sliding << ',' << diagnostics.maximumSpeed
                 << ',' << diagnostics.kineticEnergy << ',' << diagnostics.historyBytes << ',' << maxX - minX
                 << ',' << height << ',' << centerY / mass << ',' << simulation.profile
                 << ',' << simulation.settings.rollingResistance << ',' << simulation.settings.rollingFriction
                 << ',' << simulation.settings.rollingStiffness << ',' << simulation.settings.rollingDamping
-                << ',' << diagnostics.maximumAngularSpeed << ',' << diagnostics.rollingYielding << '\n';
+                << ',' << diagnostics.maximumAngularSpeed << ',' << diagnostics.rollingYielding
+                << ',' << (wallFriction < 0.f ? simulation.settings.friction : wallFriction)
+                << ',' << diagnostics.meanCompression << ',' << diagnostics.maxCompression
+                << ',' << diagnostics.meanFluidNeighbors << ',' << diagnostics.neighborBuilds << '\n';
         }
         return 0;
     }

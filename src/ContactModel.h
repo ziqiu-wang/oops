@@ -28,7 +28,8 @@ inline __both__ float inverseInertia(const Particle& p) {
 // n points from B toward A. Relative surface velocity is A minus B.
 inline __both__ ContactResult evaluateContact(Vec3 n, float overlap, float reducedMass,
     Vec3 relativeVelocity, Vec3 rotationalVelocity, float armA, float armB,
-    ContactState previous, const Settings& settings, ContactParameters parameters, float dt) {
+    ContactState previous, const Settings& settings, ContactParameters parameters, float dt,
+    float friction) {
     ContactResult result;
     if (overlap <= 0.f) return result;
     float normalVelocity = dot(relativeVelocity, n);
@@ -37,7 +38,7 @@ inline __both__ ContactResult evaluateContact(Vec3 n, float overlap, float reduc
     Vec3 tangentVelocity = relativeVelocity - normalVelocity * n - cross(rotationalVelocity, n);
     result.state.normalForce = normalForce;
     result.force = normalForce * n;
-    if (settings.physics == Physics::Normal || settings.friction == 0.f) return result;
+    if (settings.physics == Physics::Normal || friction == 0.f) return result;
 
     float stiffness = settings.tangentialStiffness * parameters.stiffness;
     float tangentDamping = settings.tangentialDamping * damping;
@@ -50,7 +51,7 @@ inline __both__ ContactResult evaluateContact(Vec3 n, float overlap, float reduc
     Vec3 dampingForce = -tangentDamping * tangentVelocity;
     Vec3 tangentForce = -stiffness * displacement + dampingForce;
     float magnitude = sqrtf(dot(tangentForce, tangentForce));
-    float limit = settings.friction * normalForce;
+    float limit = friction * normalForce;
     if (magnitude > limit) {
         tangentForce *= limit / magnitude;
         result.state.sliding = 1;
@@ -105,7 +106,7 @@ inline __both__ ContactResult sphereContact(const Particle& a, const Particle& b
     auto result = evaluateContact(normal, overlap, a.mass * b.mass / (a.mass + b.mass),
         a.velocity - b.velocity, a.radius * omegaA + b.radius * omegaB,
         a.radius - 0.5f * overlap, b.radius - 0.5f * overlap,
-        previous, settings, parameters, dt);
+        previous, settings, parameters, dt, settings.friction);
     if (settings.rollingResistance)
         applyRolling(result, normal, a.radius * b.radius / (a.radius + b.radius),
                      inverseInertia(a) + inverseInertia(b), omegaA - omegaB,
@@ -120,8 +121,9 @@ inline __both__ ContactResult wallContact(const Particle& p, Vec3 omega, int wal
     normal[axis] = wall % 2 ? -1.f : 1.f;
     float distance = wall % 2 ? settings.boxWidth - p.position[axis] : p.position[axis];
     if (!(settings.walls & (1u << wall)) || settings.boxWidth <= 0.f) return {};
+    float friction = settings.wallFriction < 0.f ? settings.friction : settings.wallFriction;
     auto result = evaluateContact(normal, p.radius - distance, p.mass, p.velocity,
-        p.radius * omega, p.radius, 0.f, previous, settings, parameters, dt);
+        p.radius * omega, p.radius, 0.f, previous, settings, parameters, dt, friction);
     if (settings.rollingResistance)
         applyRolling(result, normal, p.radius, inverseInertia(p), omega,
                      previous, settings, parameters, dt);

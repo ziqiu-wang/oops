@@ -20,8 +20,12 @@ struct Contact {
     uint32_t a, b;
 };
 
-enum class Physics { Mochi, Normal, NoHistory, History };
+enum class Physics { Mochi, Normal, NoHistory, History, Fluid };
 enum class View { Path, Preview, Speed, Contacts };
+
+inline __both__ bool hasGranularContacts(Physics physics) {
+    return physics == Physics::Normal || physics == Physics::NoHistory || physics == Physics::History;
+}
 
 struct ContactState {
     Vec3 displacement{0.f};
@@ -45,6 +49,19 @@ struct Diagnostics {
     float maximumAngularSpeed = 0.f;
     double kineticEnergy = 0.;
     size_t historyBytes = 0;
+    float meanCompression = 0.f, maxCompression = 0.f;
+    float meanFluidNeighbors = 0.f;
+    unsigned neighborBuilds = 0;
+};
+
+struct FluidSettings {
+    float dt = 0.004f;
+    float spacing = 0.f; // Automatic spacing for generated scenes; inferred from mass for input scenes.
+    float restDensity = 1000.f;
+    float smoothing = 0.01f;
+    float wallSmoothing = 0.f;
+    float neighborSkin = 0.2f; // Fraction of the kernel support radius.
+    int iterations = 4;
 };
 
 struct Settings {
@@ -64,6 +81,10 @@ struct Settings {
     float rollingFriction = 0.05f;
     float rollingStiffness = 0.1f; // k_r / k_n, for the SDS pseudo-force spring
     float rollingDamping = 0.2f;   // Damping ratio of the relative angular mode
+    float wallFriction = -1.f;    // Inherit grain friction until explicitly overridden.
+    FluidSettings fluid;
+
+    float timeStep() const { return physics == Physics::Fluid ? fluid.dt : dt; }
 };
 
 enum class Response { Fused, Contacts };
