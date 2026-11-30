@@ -98,9 +98,10 @@ void OptixBackend::waitForCuda() {
     cudaCheck(cudaStreamWaitEvent(launchStream, impl_->accelReady));
 }
 
-void OptixBackend::setView(View view, const unsigned* contactFlags) {
+void OptixBackend::setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries) {
     launch_.view = view;
     launch_.contactFlags = contactFlags;
+    launch_.boundaries = boundaries;
 }
 
 void OptixBackend::update(bool rebuild) {

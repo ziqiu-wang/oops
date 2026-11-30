@@ -72,6 +72,7 @@ OPTIX_RAYGEN_PROGRAM(query)() {
 
 struct SurfaceHit {
     Vec3 position, normal, albedo;
+    float distance;
     bool found = false;
 };
 
@@ -97,7 +98,8 @@ OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
     unsigned id = optixGetPrimitiveIndex();
     const Particle& p = optixLaunchParams.particles[id];
     Vec3 direction = optixGetWorldRayDirection();
-    hit.position = Vec3(optixGetWorldRayOrigin()) + optixGetRayTmax() * direction;
+    hit.distance = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.distance * direction;
     hit.normal = normalize(hit.position - p.position);
     if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
     float shade = float((id * 2654435761u) >> 24) / 255.f;
@@ -127,12 +129,60 @@ __device__ Vec3 randomUnitVector(unsigned& state) {
     return Vec3(r * cosf(phi), z, r * sinf(phi));
 }
 
+__device__ Vec3 drawBoundaries(RenderBoundaries bounds, Vec3 origin, Vec3 direction,
+                              float depth, float pixelAngle, Vec3 color) {
+    constexpr unsigned floorBit = 1u << 2;
+    const float width = bounds.width;
+    const bool floorOnly = bounds.walls == floorBit;
+    const Vec3 lineColor(0.22f, 0.30f, 0.40f);
+
+    if ((bounds.walls & floorBit) && fabsf(direction.y) > 1.e-6f) {
+        const float t = -origin.y / direction.y;
+        const Vec3 p = origin + t * direction;
+        if (t > 1.e-5f && t < depth
+            && (floorOnly || (p.x >= 0.f && p.x <= width && p.z >= 0.f && p.z <= width))) {
+            const float spacing = 0.1f * width;
+            const float x = p.x / spacing, z = p.z / spacing;
+            const float lineDistance = spacing * fminf(fabsf(x - roundf(x)), fabsf(z - roundf(z)));
+            const float footprint = pixelAngle * t / fmaxf(fabsf(direction.y), 0.05f);
+            const float grid = fmaxf(0.f, 1.f - lineDistance / (0.0015f * width + footprint))
+                             * fminf(1.f, 0.25f * spacing / footprint);
+            const Vec3 floorColor = (1.f - 0.45f * grid) * Vec3(0.73f, 0.78f, 0.84f)
+                                  + (0.45f * grid) * lineColor;
+            const float distance = length(p - Vec3(width * 0.5f, 0.f, width * 0.5f));
+            const float alpha = floorOnly ? fminf(1.f, fmaxf(0.f, (3.5f - distance / width) / 2.5f)) : 1.f;
+            color = (1.f - alpha) * color + alpha * floorColor;
+            depth = t;
+        }
+    }
+    if (floorOnly) return color;
+
+    // Draw a line where the camera ray crosses an enabled face near one of its edges.
+    float edge = 0.f;
+    for (int face = 0; face < 6; ++face) {
+        const int axis = face / 2;
+        if (!(bounds.walls & (1u << face)) || fabsf(direction[axis]) <= 1.e-6f) continue;
+        const float plane = face % 2 ? width : 0.f;
+        const float t = (plane - origin[axis]) / direction[axis];
+        if (t <= 1.e-5f || t > depth) continue;
+        const Vec3 p = origin + t * direction;
+        const float u = p[(axis + 1) % 3], v = p[(axis + 2) % 3];
+        const float stroke = fmaxf(0.002f * width, 1.25f * pixelAngle * t);
+        if (fminf(u, v) < -stroke || fmaxf(u, v) > width + stroke) continue;
+        const float distance = fminf(fminf(fabsf(u), fabsf(width - u)), fminf(fabsf(v), fabsf(width - v)));
+        edge = fmaxf(edge, 1.f - distance / stroke);
+    }
+    const float alpha = 0.72f * edge;
+    return (1.f - alpha) * color + alpha * lineColor;
+}
+
 OPTIX_RAYGEN_PROGRAM(image)() {
     const auto& data = optixLaunchParams;
     auto index = optixGetLaunchIndex();
     auto size = optixGetLaunchDimensions();
     unsigned state = 1u + index.x + size.x * index.y;
     Vec3 color(0.f);
+    const float pixelAngle = 2.f * length(data.camera.up) / size.y;
     int grid = int(ceilf(sqrtf(float(data.samples))));
     for (int sample = 0; sample < data.samples; ++sample) {
         float sx = data.view == View::Path ? randomFloat(state) : (sample % grid + 0.5f) / grid;
@@ -140,26 +190,34 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         float x = (2.f * (index.x + sx) / size.x - 1.f) * float(size.x) / size.y;
         float y = 1.f - 2.f * (index.y + sy) / size.y;
         Vec3 origin = data.camera.origin;
-        Vec3 direction = normalize(data.camera.forward + x * data.camera.right + y * data.camera.up);
+        const Vec3 cameraDirection = normalize(data.camera.forward + x * data.camera.right + y * data.camera.up);
+        Vec3 direction = cameraDirection;
         Vec3 throughput(1.f);
+        Vec3 sampleColor(0.f);
+        float particleDepth = 1.e20f;
         for (int bounce = 0; bounce < 4; ++bounce) {
             SurfaceHit hit;
             owl::RayT<1, 2> ray(origin, direction, 1.e-5f, 1.e20f);
             owl::traceRay(data.world, ray, hit);
             if (!hit.found) {
                 float t = 0.5f * (direction.y + 1.f);
-                color += throughput * ((1.f - t) * Vec3(0.9f) + t * Vec3(0.45f, 0.65f, 0.95f));
+                sampleColor = throughput * ((1.f - t) * Vec3(0.9f) + t * Vec3(0.45f, 0.65f, 0.95f));
                 break;
             }
+            if (bounce == 0) particleDepth = hit.distance;
             if (data.view != View::Path) {
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
-                color += light * hit.albedo;
+                sampleColor = light * hit.albedo;
                 break;
             }
             throughput *= hit.albedo;
             origin = hit.position + 1.e-5f * hit.normal;
             direction = normalize(hit.normal + randomUnitVector(state));
         }
+        if (data.boundaries.walls)
+            sampleColor = drawBoundaries(data.boundaries, data.camera.origin, cameraDirection,
+                                         particleDepth, pixelAngle, sampleColor);
+        color += sampleColor;
     }
     color /= float(data.samples);
     color = Vec3(sqrtf(color.x), sqrtf(color.y), sqrtf(color.z));

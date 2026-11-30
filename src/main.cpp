@@ -17,6 +17,8 @@ using namespace oops;
 
 namespace
 {
+    constexpr int defaultParticleCount = 4096;
+
     void help()
     {
         std::cout << "Mochi sphere simulation (CUDA + OptiX)\n"
@@ -88,7 +90,7 @@ int main(int argc, char **argv)
         bool live = false;
         int displayEvery = 0;
         // original vars
-        int count = 4096, steps = 1000, warmup = 0, rebuildEvery = 0, renderEvery = 0;
+        int count = defaultParticleCount, steps = 1000, warmup = 0, rebuildEvery = 0, renderEvery = 0;
         int stateEvery = 0;
         unsigned seed = 1;
         bool validate = false, morton = false;
@@ -329,7 +331,17 @@ int main(int argc, char **argv)
                 PanelState panel;
                 panel.displayEvery = displayEvery ? displayEvery : (startsFluid ? 4 : 50);
                 panel.adaptiveBvh = adaptiveBvh;
-                bool initialIsFluid = startsFluid;
+                panel.fluidBoxWidth = settings.boxWidth;
+                std::vector<Particle> granularInitial, fluidInput;
+                panel.fluidParticleCount = startsFluid ? int(initial.size()) : defaultParticleCount;
+                if (!startsFluid)
+                    granularInitial = std::move(initial);
+                else if (!input.empty()) {
+                    fluidInput = std::move(initial);
+                    panel.fluidInputCount = int(fluidInput.size());
+                    panel.fluidPreset = FluidPreset::InputFile;
+                } else if (scene == "pool")
+                    panel.fluidPreset = FluidPreset::Pool;
                 panel.pending = settings;
                 panel.view = int(view);
                 panel.samples = samples;
@@ -339,11 +351,52 @@ int main(int argc, char **argv)
                 std::string recordDir;
                 bool wasRecording = false;
                 std::vector<uint32_t> frame;
-                auto applyMaterial = [&] {
-                    simulation.settings = panel.pending;
-                    if (!hasGranularContacts(panel.pending.physics))
+                auto restart = [&](const std::vector<Particle>& particles, const Settings& next) {
+                    const bool enteringFluid = next.physics == Physics::Fluid
+                                            && simulation.settings.physics != Physics::Fluid;
+                    const bool boxResized = next.boxWidth != simulation.settings.boxWidth;
+                    simulation.settings = next;
+                    if (!hasGranularContacts(next.physics))
                         simulation.settings.rollingResistance = false;
-                    simulation.response = panel.pending.physics == Physics::Mochi ? response : Response::Contacts;
+                    simulation.response = next.physics == Physics::Mochi ? response : Response::Contacts;
+                    simulation.resize(particles);
+                    if (enteringFluid) panel.displayEvery = std::min(panel.displayEvery, 4);
+                    if (boxResized) orbit = simulation.defaultCamera();
+                    stepCount = 0;
+                    panel.diagnostics = {};
+                };
+                auto restartFluid = [&] {
+                    Settings next = panel.pending;
+                    next.boxWidth = panel.fluidBoxWidth;
+                    panel.fluidSceneError.clear();
+                    if (!std::isfinite(next.boxWidth)) {
+                        panel.fluidSceneError = "Enter a finite box width.";
+                        return;
+                    }
+                    if (!(next.fluid.restDensity > 0.f && std::isfinite(next.fluid.restDensity))) {
+                        panel.fluidSceneError = "Enter a positive rest density.";
+                        return;
+                    }
+                    const bool loaded = panel.fluidPreset == FluidPreset::InputFile;
+                    if (!loaded && panel.fluidParticleCount < 1) {
+                        panel.fluidSceneError = "Enter a positive particle count.";
+                        return;
+                    }
+
+                    std::vector<Particle> generated;
+                    const auto& particles = loaded ? fluidInput : generated;
+                    try {
+                        if (loaded)
+                            next.fluid.spacing = settings.fluid.spacing;
+                        else
+                            generated = makeFluidScene(panel.fluidParticleCount, panel.fluidPreset == FluidPreset::Pool, next);
+                        makeFluidKernel(particles.front(), next);
+                    } catch (const std::runtime_error& error) {
+                        panel.fluidSceneError = error.what();
+                        return;
+                    }
+                    if (morton && !loaded) mortonSort(generated);
+                    restart(particles, next);
                 };
                 // -----
                 while (!window.shouldClose())
@@ -354,19 +407,16 @@ int main(int argc, char **argv)
                     simulation.view = View(panel.view);
                     if (panel.resetRequested)
                     {
-                        bool wasFluid = simulation.settings.physics == Physics::Fluid;
-                        applyMaterial();
-                        if (panel.pending.physics == Physics::Fluid && !initialIsFluid) {
-                            auto fluidInitial = makeFluidScene(int(initial.size()), false, panel.pending);
-                            if (morton) mortonSort(fluidInitial);
-                            simulation.upload(fluidInitial);
-                        } else {
-                            simulation.upload(initial);
-                        }
-                        if (!wasFluid && panel.pending.physics == Physics::Fluid) panel.displayEvery = std::min(panel.displayEvery, 4);
-                        stepCount = 0;
-                        panel.diagnostics = {};
                         panel.resetRequested = false;
+                        if (panel.pending.physics == Physics::Fluid) {
+                            restartFluid();
+                        } else {
+                            if (granularInitial.empty()) {
+                                granularInitial = makeScene(defaultParticleCount, "mixed", seed);
+                                if (morton) mortonSort(granularInitial);
+                            }
+                            restart(granularInitial, panel.pending);
+                        }
                     }
                     if (panel.applySceneRequested)
                     {
@@ -378,23 +428,15 @@ int main(int argc, char **argv)
                         }
                         else
                         {
-                            initial = std::move(generated);
-                            initialIsFluid = false;
-                            applyMaterial();
-                            simulation.settings.boxWidth = panel.scene.boxWidth;
-                            simulation.settings.stiffness = panel.scene.stiffness;
-                            simulation.settings.dt = std::min(0.0004f, stableDt(initial, panel.scene.stiffness));
-                            // Reset copies panel.pending into the simulation, so keep the scene's values there.
-                            panel.pending.boxWidth = simulation.settings.boxWidth;
-                            panel.pending.stiffness = simulation.settings.stiffness;
-                            panel.pending.dt = simulation.settings.dt;
-                            simulation.resize(initial);
-                            stepCount = 0;
-                            panel.diagnostics = {};
+                            granularInitial = std::move(generated);
+                            panel.pending.boxWidth = panel.scene.boxWidth;
+                            panel.pending.stiffness = panel.scene.stiffness;
+                            panel.pending.dt = std::min(0.0004f, stableDt(granularInitial, panel.scene.stiffness));
+                            restart(granularInitial, panel.pending);
                             orbit = simulation.defaultCamera();
                             char status[96];
                             std::snprintf(status, sizeof(status), "%d grains, dt = %.1e s",
-                                          int(initial.size()), simulation.settings.dt);
+                                          int(granularInitial.size()), simulation.settings.dt);
                             panel.sceneStatus = status;
                         }
                     }
@@ -491,7 +533,7 @@ int main(int argc, char **argv)
             if (steps == 0 && warmup == 0)
                 simulation.computeForces();
             const auto &t = simulation.timings;
-            std::cout << initial.size() << " particles, " << stepCount << " measured steps\n"
+            std::cout << simulation.particleCount() << " particles, " << stepCount << " measured steps\n"
                       << "accel=" << t.accel << " query=" << t.query << " response=" << t.response
                       << " integrate=" << t.integrate << " wall=" << total << " ms\n";
             if (!simulation.profile)
@@ -503,7 +545,7 @@ int main(int argc, char **argv)
                 if (!csv)
                     throw std::runtime_error("Could not write timings: " + timingFile);
                 csv << "particles,steps,accel_ms,query_ms,response_ms,integrate_ms,wall_ms\n"
-                    << initial.size() << ',' << stepCount << ',' << t.accel << ',' << t.query << ','
+                    << simulation.particleCount() << ',' << stepCount << ',' << t.accel << ',' << t.query << ','
                     << t.response << ',' << t.integrate << ',' << total << '\n';
             }
         }

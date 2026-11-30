@@ -18,6 +18,7 @@ public:
     void step(int rebuildEvery = 0); // 0 = refit only, N = rebuild every N steps, -1 = adaptive granular BVH
     void upload(const std::vector<Particle>& particles); // Same count; resets dynamics.
     void resize(const std::vector<Particle>& particles); // any count, resets dynamics
+    size_t particleCount() const { return particles_.size(); }
     std::vector<Particle> particles() const { return particles_.download(); }
     std::vector<Vec3> forces() const { return forces_.download(); }
     std::vector<Contact> contacts();
@@ -32,6 +33,7 @@ public:
     Diagnostics diagnostics();
     void saveGranularState(const std::string& path) const;
     View view = View::Path;
+    bool showBoundaries = true;
 
     Settings settings;
     Response response;

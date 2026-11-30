@@ -18,10 +18,6 @@ double elapsed(Clock::time_point start, bool profile = false) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-float spacingFor(const Particle& p, const FluidSettings& settings) {
-    return settings.spacing > 0.f ? settings.spacing : std::cbrt(p.mass / settings.restDensity);
-}
-
 __global__ void predict(Particle* particles, Vec3* old, int count, Vec3 gravity, float dt, FluidWalls walls) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
@@ -192,17 +188,25 @@ __global__ void finishStep(Particle* particles, int count, Neighbors neighbors, 
 }
 } // namespace
 
-FluidSolver::FluidSolver(const std::vector<Particle>& initial, const Settings& settings, OptixBackend& backend)
-    : count_(int(initial.size())), kernel_(2.f * spacingFor(initial.front(), settings.fluid)),
-      particleVolume_(initial.front().mass / (settings.fluid.restDensity * kernel_.latticeDensityRatio())),
-      margin_(kernel_.radius * settings.fluid.neighborSkin), lambda_(count_), velocityOrigins_(count_),
-      referencePositions_(count_), velocities_(count_), corrections_(count_), samples_(count_), offsets_(count_ + 1) {
+FluidKernel makeFluidKernel(const Particle& particle, const Settings& settings) {
     const auto& f = settings.fluid;
-    if (!(kernel_.radius > 0.f && std::isfinite(kernel_.densityScale) && std::isfinite(kernel_.gradientScale))
+    const float spacing = f.spacing > 0.f ? f.spacing : std::cbrt(particle.mass / f.restDensity);
+    FluidKernel kernel(2.f * spacing);
+    if (!(kernel.radius > 0.f && std::isfinite(kernel.densityScale) && std::isfinite(kernel.gradientScale))
         || !(f.dt > 0.f && std::isfinite(f.dt)) || !(f.restDensity > 0.f && std::isfinite(f.restDensity))
         || !(f.neighborSkin >= 0.f && f.neighborSkin <= 1.f) || f.iterations < 1
         || !(f.smoothing >= 0.f && f.smoothing <= 1.f) || !(f.wallSmoothing >= 0.f && f.wallSmoothing <= 1.f))
         throw std::runtime_error("Invalid fluid timestep, spacing, density, iteration count or smoothing settings.");
+    if (settings.boxWidth > 0.f && (settings.walls & ~4u) && settings.boxWidth <= spacing)
+        throw std::runtime_error("Fluid spacing is too large for the container.");
+    return kernel;
+}
+
+FluidSolver::FluidSolver(const std::vector<Particle>& initial, const Settings& settings, OptixBackend& backend)
+    : count_(int(initial.size())), kernel_(makeFluidKernel(initial.front(), settings)),
+      particleVolume_(initial.front().mass / (settings.fluid.restDensity * kernel_.latticeDensityRatio())),
+      margin_(kernel_.radius * settings.fluid.neighborSkin), lambda_(count_), velocityOrigins_(count_),
+      referencePositions_(count_), velocities_(count_), corrections_(count_), samples_(count_), offsets_(count_ + 1) {
     for (const Particle& p : initial) {
         if (!(p.mass > 0.f && std::abs(p.mass / initial.front().mass - 1.f) <= 1.e-5f))
             throw std::runtime_error("PBF input needs equal positive particle masses.");
@@ -213,8 +217,6 @@ FluidSolver::FluidSolver(const std::vector<Particle>& initial, const Settings& s
     walls_.spacing = spacing;
     walls_.mask = settings.boxWidth > 0.f ? settings.walls : 0;
     if (walls_.mask && walls_.mask != 4) {
-        if (walls_.width <= 2.f * walls_.clearance)
-            throw std::runtime_error("Fluid spacing is too large for the container.");
         walls_.side = int(std::ceil(walls_.width / spacing));
         walls_.spacing = walls_.width / walls_.side;
         int side = walls_.side;

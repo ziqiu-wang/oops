@@ -190,6 +190,10 @@ namespace oops
         if (particles.empty()) {
             throw std::runtime_error("Simulation needs at least one particle.");
         }
+        if (particles.size() == particles_.size()) {
+            upload(particles);
+            return;
+        }
         cudaDeviceSynchronize(); // the GPU must finish with the old buffers before they are freed
         particles_.upload(particles);
         forces_.resize(particles.size());
@@ -221,7 +225,9 @@ namespace oops
 
     void Simulation::prepareRender() {
         View display = fluid_ && view == View::Contacts ? View::Preview : view;
-        backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr);
+        unsigned visibleWalls = showBoundaries && settings.boxWidth > 0.f ? settings.walls : 0;
+        backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr,
+                          {settings.boxWidth, visibleWalls});
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         if (fluidRenderDirty_) {
             backend_->update(false);

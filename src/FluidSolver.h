@@ -6,6 +6,8 @@
 namespace oops {
 
 class OptixBackend;
+FluidKernel makeFluidKernel(const Particle& particle, const Settings& settings);
+
 struct FluidSample { float densityRatio; unsigned neighbors; };
 struct FluidCorrection { Vec3 pressure, separation; };
 

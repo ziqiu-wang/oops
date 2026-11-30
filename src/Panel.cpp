@@ -183,7 +183,36 @@ namespace oops
             ImGui::SliderFloat("Fluid smoothing", &state.pending.fluid.smoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SliderFloat("Wall smoothing", &state.pending.fluid.wallSmoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slows fluid motion along nearby walls.");
+            ImGui::SliderFloat("Neighbor skin", &state.pending.fluid.neighborSkin, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Extra search radius as a fraction of the support radius. Zero refreshes every pass.");
             ImGui::PopItemWidth();
+
+            ImGui::SeparatorText("Fluid scene");
+            int preset = int(state.fluidPreset);
+            if (ImGui::Combo("Preset", &preset, state.fluidInputCount
+                            ? "Dam break\0Pool\0Input file\0" : "Dam break\0Pool\0"))
+                state.fluidPreset = FluidPreset(preset);
+            ImGui::PushItemWidth(145.f * uiScale);
+            if (state.fluidPreset == FluidPreset::InputFile)
+                ImGui::Text("%d particles in input file", state.fluidInputCount);
+            else {
+                ImGui::InputInt("Particles", &state.fluidParticleCount, 0);
+                ImGui::InputFloat("Spacing (0 = auto)", &state.pending.fluid.spacing, 0.f, 0.f, "%.6g");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Initial center-to-center spacing in meters. Zero uses the preset's automatic spacing.");
+            }
+            ImGui::InputFloat("Box width (m)", &state.fluidBoxWidth, 0.f, 0.f, "%.6g");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Width of the fluid container. A nonpositive width disables walls.");
+            ImGui::InputFloat("Rest density (kg/m^3)", &state.pending.fluid.restDensity, 0.f, 0.f, "%.6g");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Target density. Generated scenes set particle mass from density and spacing.");
+            ImGui::PopItemWidth();
+            if (ImGui::Button("Apply fluid scene"))
+                state.resetRequested = true;
+            if (!state.fluidSceneError.empty())
+                ImGui::TextWrapped("%s", state.fluidSceneError.c_str());
         } else {
             ImGui::SliderFloat("Restitution", &state.pending.restitution, 0.f, 1.f);
             if (hasGranularContacts(state.pending.physics)) {
@@ -218,6 +247,7 @@ namespace oops
         ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
                                             : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
+        ImGui::Checkbox("Show boundaries", &simulation.showBoundaries);
         if (state.view == 3)
             ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
 

@@ -11,6 +11,11 @@ struct Camera {
     Vec3 origin, forward, right, up;
 };
 
+struct RenderBoundaries {
+    float width = 0.f;
+    unsigned walls = 0;
+};
+
 struct LaunchData {
     OptixTraversableHandle world = 0;
     Particle* particles = nullptr;
@@ -27,6 +32,7 @@ struct LaunchData {
     int samples = 4;
     View view = View::Path;
     const unsigned* contactFlags = nullptr;
+    RenderBoundaries boundaries;
 };
 
 } // namespace oops

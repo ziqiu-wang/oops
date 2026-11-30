@@ -64,14 +64,19 @@ std::vector<Particle> makeFluidScene(int count, bool pool, const Settings& setti
     int layers = 1 + (count - 1) / (side * side);
     float width = settings.boxWidth > 0.f ? settings.boxWidth : 1.f;
     float spacing = settings.fluid.spacing;
+    if (!(spacing >= 0.f && std::isfinite(spacing)))
+        throw std::runtime_error("Enter a nonnegative fluid spacing. Zero uses automatic spacing.");
     if (spacing == 0.f)
         spacing = width * std::min(0.04f, (pool ? 0.8f : 0.46f) / std::max(side, layers));
-    if (spacing * std::max(side, layers) > width && settings.boxWidth > 0.f && settings.walls == 63)
+    if (settings.boxWidth > 0.f && settings.walls == 63
+        && (spacing >= width || spacing * std::max(side, layers) > width))
         throw std::runtime_error("Fluid spacing and count do not fit inside the box.");
 
     float centered = 0.5f * (width - side * spacing);
     Vec3 origin(pool ? centered : 0.f, 0.f, centered);
     float mass = settings.fluid.restDensity * spacing * spacing * spacing;
+    if (!(mass > 0.f && std::isfinite(mass)))
+        throw std::runtime_error("Fluid spacing and density must give a finite positive particle mass.");
     std::vector<Particle> particles;
     particles.reserve(count);
     for (int i = 0; i < count; ++i) {

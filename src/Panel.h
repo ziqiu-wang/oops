@@ -5,6 +5,8 @@
 namespace oops
 {
 
+    enum class FluidPreset { DamBreak, Pool, InputFile };
+
     struct PanelState
     {
         int zoomIndex = 1;
@@ -43,6 +45,12 @@ namespace oops
         int presetIndex = -1;
         bool applySceneRequested = false;
         std::string sceneStatus;
+
+        FluidPreset fluidPreset = FluidPreset::DamBreak;
+        int fluidParticleCount = 0;
+        int fluidInputCount = 0;
+        float fluidBoxWidth = 1.f;
+        std::string fluidSceneError;
     };
 
     float drawPanel(Simulation &simulation, PanelState &state, float uiScale);
