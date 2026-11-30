@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 namespace oops {
+    // make specific kind of scene based on grid 
 
 std::vector<Particle> makeScene(int count, const std::string& kind, unsigned seed) {
     std::mt19937 random(seed);
@@ -19,8 +20,8 @@ std::vector<Particle> makeScene(int count, const std::string& kind, unsigned see
         side = int(std::ceil(std::cbrt(double(count) / 3.)));
         cell = 0.26f / side;
     }
-    std::vector<Particle> particles(count);
-    for (int i = 0; i < count; ++i) {
+    std::vector<Particle> particles(count); // output particle list 
+    for (int i = 0; i < count; ++i) { // place each particle accordingly 
         Vec3 grid(float(i % side), float((i / side) % side), float(i / (side * side)));
         Vec3 jitter(uniform(random) - 0.5f, uniform(random) - 0.5f, uniform(random) - 0.5f);
         auto& p = particles[i];

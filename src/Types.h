@@ -78,6 +78,7 @@ struct Timings {
     double accel = 0;
     double query = 0;
     double response = 0;
+    double bvh = 0;
 };
 
 inline bool operator<(Contact x, Contact y) {

@@ -46,24 +46,24 @@ namespace oops
         resetForces(particles_.data(), forces_.data(), int(particles_.size()), settings.gravity);
         syncIf(profile);
         auto start = Clock::now();
-        beginQueryTimer();
+        beginQueryTimer(); // begin gpu timer if using adaptive bvh 
         if (response == Response::Fused)
         {
             backend_->accumulateForces(forces_.data(), settings);
-            endQueryTimer();
+            endQueryTimer(); // end gpu timer 
             syncIf(profile);
-            timings.query += elapsed(start);
+            timings.query += elapsed(start); // add time to find contacts
         }
         else
         {
             unsigned count = backend_->findContacts(settings);
-            endQueryTimer();
+            endQueryTimer(); // end gpu timer
             syncIf(profile);
-            timings.query += elapsed(start);
+            timings.query += elapsed(start); // add time to find contacts 
             start = Clock::now();
             applyContacts(particles_.data(), forces_.data(), backend_->deviceContacts(), count, settings);
             syncIf(profile);
-            timings.response += elapsed(start);
+            timings.response += elapsed(start); // add time to compute forces
         }
     }
 
@@ -71,30 +71,30 @@ namespace oops
     {
         if (settings.physics != Physics::Mochi) {
             computeForces();
-            auto start = Clock::now();
+            auto start = Clock::now(); 
             kickDrift(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                       int(particles_.size()), settings.dt, true);
-            syncIf(profile);
-            timings.integrate += elapsed(start);
+            syncIf(profile); 
+            timings.integrate += elapsed(start); // add time to integrate
             ++steps;
             backend_->waitForCuda();
-            updateAccel(rebuildEvery);
+            updateAccel(rebuildEvery); // update bvh each step 
             granularForces(true);
             reportBvhCosts();
             start = Clock::now();
             kickDrift(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                       int(particles_.size()), settings.dt, false);
             syncIf(profile);
-            timings.integrate += elapsed(start);
+            timings.integrate += elapsed(start); // add time to integrate
             return;
-        }
+        } // using default mochi physics 
         auto start = Clock::now();
         integrate(particles_.data(), forces_.data(), oldAccelerations_.data(),
                   int(particles_.size()), settings);
         syncIf(profile);
-        timings.integrate += elapsed(start);
+        timings.integrate += elapsed(start); // add time to integrate
         ++steps;
-        updateAccel(rebuildEvery);
+        updateAccel(rebuildEvery); // update bvh each step 
         computeForces();
         reportBvhCosts();
     }
@@ -105,15 +105,16 @@ namespace oops
         lastRebuilt_ = adaptiveBvh_ ? bvhOptimizer_.rebuild() : rebuildEvery > 0 && steps % rebuildEvery == 0;
         auto start = Clock::now();
         if (adaptiveBvh_)
-            accelGpu_.begin(backend_->defaultStream());
+            accelGpu_.begin(backend_->defaultStream()); // begin gpu timer (no cpu overhead measured)
         backend_->update(lastRebuilt_);
         if (adaptiveBvh_)
         {
-            accelGpu_.end(backend_->defaultStream());
-            lastAccelMs_ = accelGpu_.elapsedTime();
+            accelGpu_.end(backend_->defaultStream()); // end gpu timer 
+            lastAccelMs_ = accelGpu_.elapsedTime(); // add elapsed time 
+            timings.bvh += lastAccelMs_;
         }
         syncIf(profile);
-        timings.accel += elapsed(start);
+        timings.accel += elapsed(start); // add time to update bvh
     }
 
     void Simulation::beginQueryTimer()
@@ -201,6 +202,7 @@ namespace oops
     std::vector<uint32_t> Simulation::render(int width, int height, int samples)
     {
         backend_->setView(view, settings.physics == Physics::Mochi ? nullptr : contactFlags_.data());
+        backend_->setMaterial(material);
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         return backend_->render(defaultCamera().camera(), width, height, samples);
     }
@@ -209,6 +211,7 @@ namespace oops
                               int width, int height, int samples)
     {
         backend_->setView(view, settings.physics == Physics::Mochi ? nullptr : contactFlags_.data());
+        backend_->setMaterial(material);
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         backend_->renderTo(camera, devicePixels, width, height, samples);
     }
@@ -219,17 +222,18 @@ namespace oops
                       count, settings.gravity);
         backend_->waitForCuda();
         auto start = Clock::now();
-        beginQueryTimer();
+        beginQueryTimer(); // begin gpu timer 
         unsigned pairs = backend_->findContacts(settings);
-        endQueryTimer();
-        timings.query += elapsed(start);
+        endQueryTimer(); // end gpu timer 
+        syncIf(profile); // add sync?
+        timings.query += elapsed(start); // add time to find contacts
         start = Clock::now();
         history_.apply(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                        contactFlags_.data(), backend_->deviceContacts(), pairs, settings, advance);
         applyWalls(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                    contactFlags_.data(), wallHistory_.data(), count, settings, advance);
         syncIf(profile);
-        timings.response += elapsed(start);
+        timings.response += elapsed(start); // add time to compute forces
         forcesReady_ = true;
     }
 

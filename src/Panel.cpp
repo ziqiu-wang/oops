@@ -23,6 +23,54 @@ namespace oops
             ImGui::End();
         }
 
+        struct MaterialUI {
+            float metallic = 0.f;
+            float roughness = 0.5f;
+            float transmission = 0.f;
+            float ior = 1.5f;
+            float absorption[3] = { 1.f, 1.f, 1.f };
+            float tintStrength = 1.f;
+            float baseColor[3] = { 0.65f, 0.38f, 0.16f };
+        };
+
+        Material toMaterial(const MaterialUI& matUI) {
+            Material m;
+            m.metallic = matUI.metallic;
+            m.roughness = matUI.roughness;
+            m.transmission = matUI.transmission;
+            m.ior = matUI.ior;
+            m.absorption = Vec3(matUI.absorption[0], matUI.absorption[1], matUI.absorption[2]);
+            m.tintStrength = matUI.tintStrength;
+            m.baseColor = Vec3(matUI.baseColor[0], matUI.baseColor[1], matUI.baseColor[2]);
+            return m;
+        }
+
+        void drawCustomMatSection(Simulation& simulation, bool pathTraced) {
+            static MaterialUI matUI;
+            static bool initialized = false;
+            bool changed = !initialized;
+            initialized = true;
+
+            ImGui::SeparatorText("Custom Material");
+            ImGui::BeginDisabled(!pathTraced); // disable if pathtracing not on
+            ImGui::PushItemWidth(-130.f); // set width for sliders
+
+            const ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+            changed |= ImGui::SliderFloat("Transmission", &matUI.transmission, 0.f, 1.f, "%.2f", clamp);
+            changed |= ImGui::SliderFloat("Metallic", &matUI.metallic, 0.f, 1.f, "%.2f", clamp);
+            changed |= ImGui::SliderFloat("Roughness", &matUI.roughness, 0.f, 1.f, "%.2f", clamp);
+            changed |= ImGui::SliderFloat("IOR", &matUI.ior, 1.f, 2.5f, "%.2f", clamp);
+            changed |= ImGui::ColorEdit3("Base color", matUI.baseColor);
+            changed |= ImGui::ColorEdit3("Tint color", matUI.absorption);
+            changed |= ImGui::SliderFloat("Per-grain variation", &matUI.tintStrength, 0.f, 1.f, "%.2f", clamp);
+
+            ImGui::PopItemWidth();
+            ImGui::EndDisabled();
+            if (!pathTraced) ImGui::TextDisabled("Select the Path traced view to use these");
+
+            if (changed) simulation.material = toMaterial(matUI);
+        }
+
         const char *shapeNames[] = {"Box", "Sphere", "Cylinder"};
 
         void editBlock(Block &block)
@@ -195,6 +243,7 @@ namespace oops
         ImGui::SeparatorText("Rendering");
         ImGui::Combo("View", &state.view, "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
+        drawCustomMatSection(simulation, state.view == 0); // draw customizable material section
         if (state.view == 3) ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
 
         ImGui::SeparatorText("Record");

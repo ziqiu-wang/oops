@@ -18,6 +18,7 @@ public:
     void update(bool rebuild);
     void waitForCuda(); // Order default-stream physics before OWL's two streams.
     void setView(View view, const unsigned* contactFlags = nullptr);
+    void setMaterial(const Material& material);
     unsigned findContacts(const Settings& settings);
     void accumulateForces(Vec3* forces, const Settings& settings);
     std::vector<Contact> contacts() const;

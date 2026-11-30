@@ -67,10 +67,13 @@ OPTIX_RAYGEN_PROGRAM(query)() {
 
 struct SurfaceHit {
     Vec3 position, normal, albedo;
+    float t = 0.f;
     bool found = false;
+    bool inside = false;
+    unsigned id = 0; // particle that was hit (useful if want to vary material for diff particles)
 };
 
-OPTIX_INTERSECT_PROGRAM(sphere)() {
+OPTIX_INTERSECT_PROGRAM(sphere)() { // did ray intersect with sphere 
     unsigned id = optixGetPrimitiveIndex();
     const Particle& p = optixLaunchParams.particles[id];
     Vec3 origin = optixGetObjectRayOrigin();
@@ -80,23 +83,31 @@ OPTIX_INTERSECT_PROGRAM(sphere)() {
     float b = dot(offset, direction);
     float c = dot(offset, offset) - p.radius * p.radius;
     float discriminant = b * b - a * c;
-    if (discriminant < 0.f) return;
+    if (discriminant < 0.f) return; // sphere missed entirely 
     float root = sqrtf(discriminant);
-    float t = (-b - root) / a;
-    if (t <= optixGetRayTmin()) t = (-b + root) / a;
-    if (t > optixGetRayTmin() && t < optixGetRayTmax()) optixReportIntersection(t, 0);
+    float t = (-b - root) / a; // test entry point 
+    if (t <= optixGetRayTmin()) t = (-b + root) / a; // test exit point if ray started inside 
+    if (t > optixGetRayTmin() && t < optixGetRayTmax()) optixReportIntersection(t, 0); // keep intersection if valid & closer
 }
 
-OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
+OPTIX_CLOSEST_HIT_PROGRAM(surface)() { // populate info about intersection 
     auto& hit = owl::getPRD<SurfaceHit>();
     unsigned id = optixGetPrimitiveIndex();
     const Particle& p = optixLaunchParams.particles[id];
     Vec3 direction = optixGetWorldRayDirection();
-    hit.position = Vec3(optixGetWorldRayOrigin()) + optixGetRayTmax() * direction;
-    hit.normal = normalize(hit.position - p.position);
-    if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
-    float shade = float((id * 2654435761u) >> 24) / 255.f;
-    hit.albedo = Vec3(0.65f + 0.2f * shade, 0.38f + 0.2f * shade, 0.16f + 0.18f * shade);
+    hit.t = optixGetRayTmax();
+    hit.id = id;
+    hit.position = Vec3(optixGetWorldRayOrigin()) + optixGetRayTmax() * direction; // reconstruct intersection 
+    // construct normal at intersection 
+    Vec3 outward = normalize(hit.position - p.position);
+    hit.inside = dot(outward, direction) > 0.f;
+    hit.normal = hit.inside ? -outward : outward;
+    // if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
+    // color from material instead
+    const Material& m = optixLaunchParams.material;
+    float shade = float((id * 2654435761u) >> 24) / 255.f; // varying shades of set base color
+    // hit.albedo = m.baseColor + 0.2f * shade;
+    hit.albedo = m.baseColor * (1.f + m.tintStrength * 0.6f * (shade - 0.5f));
     if (optixLaunchParams.view == View::Speed) {
         float speed = fminf(1.f, length(p.velocity) / 0.5f);
         hit.albedo = (1.f - speed) * Vec3(0.1f, 0.3f, 0.9f) + speed * Vec3(1.f, 0.2f, 0.05f);
@@ -105,7 +116,7 @@ OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
         hit.albedo = state == 2 ? Vec3(1.f, 0.35f, 0.05f)
                    : state == 1 ? Vec3(0.1f, 0.45f, 0.95f) : Vec3(0.65f);
     }
-    hit.found = true;
+    hit.found = true; 
 }
 
 OPTIX_MISS_PROGRAM(sky)() { owl::getPRD<SurfaceHit>().found = false; }
@@ -122,13 +133,146 @@ __device__ Vec3 randomUnitVector(unsigned& state) {
     return Vec3(r * cosf(phi), z, r * sinf(phi));
 }
 
+struct BsdfSample { Vec3 dir, weight; bool refractive; };
+
+// GGX sampling 
+// each microfacent has normal h; roughness controls hwo much h scatters around true normal n
+// in tangent space (local frame where n = z axis) 
+
+__device__ void toTangent(Vec3 n, Vec3& t, Vec3& b) {
+    Vec3 notNormal;
+    if (fabsf(n.x) < SQRT_OF_ONE_THIRD) {
+        notNormal = Vec3(1.f, 0.f, 0.f);
+    }
+    else if (fabsf(n.y) < SQRT_OF_ONE_THIRD) {
+        notNormal = Vec3(0.f, 1.f, 0.f);
+    }
+    else {
+        notNormal = Vec3(0.f, 0.f, 1.f);
+    }
+    t = normalize(cross(n, notNormal));
+    b = normalize(cross(n, t));
+}
+
+__device__ float transFres(float r0, float cosine) {
+    float k = 1.f - cosine;
+    float e = k * k * k * k * k;
+    return r0 + (1.f - r0) * e;
+}
+
+__device__ Vec3 opaqueFres(Vec3 r0, float cosine) {
+    float k = 1.f - cosine;
+    float e = k * k * k * k * k;
+    return r0 + (1.f - r0) * e;
+}
+
+__device__ float smithG1(float c, float a) {
+    return 2.f * c / (c + sqrtf(a * a + (1.f - a * a) * c * c));
+}
+__device__ Vec3 sampleGGXNorm(float alpha, float u1, float u2) {
+    float a2 = alpha * alpha;
+
+    float cosT = sqrtf((1.f - u1) / ((a2 - 1.f) * u1 + 1.f));
+    cosT = fminf(fmaxf(cosT, 0.f), 1.f);
+    float sinT = sqrtf(fmaxf(0.f, 1.f - cosT * cosT));
+
+    float phi = TWO_PI * u2;
+
+    return Vec3(sinT * cosf(phi), sinT * sinf(phi), cosT);
+}
+
+__device__ bool sampleMaterial(const Material& m, Vec3 baseColor, Vec3 n, Vec3 view, bool inside, unsigned& rng, BsdfSample& out) {
+    out.refractive = false;
+
+    // tangent frame
+    Vec3 t, b;
+    toTangent(n, t, b);
+    Vec3 v(dot(view, t), dot(view, b), dot(view, n)); // view in tangent space
+    if (v.z < EPSILON) return false; // hitting backside
+
+    // microfacet normal
+    float alpha = fmaxf(m.roughness * m.roughness, EPSILON); /// perceptual roughness
+    Vec3 mn = sampleGGXNorm(alpha, randomFloat(rng), randomFloat(rng));
+    float VoM = dot(v, mn);
+    if (VoM <= EPSILON || mn.z <= EPSILON) return false; // facet faces away
+    Vec3 mw = mn.x * t + mn.y * b + mn.z * n; // world space microfacet normal
+
+    // shadowing/masking factor 
+    float common = VoM / (v.z * mn.z);
+
+    // lobe selection 
+    float pGlass = m.transmission * (1.f - m.metallic);
+    bool glass = inside || randomFloat(rng) < pGlass; // can only get inside if glass material
+    // may want to render a smaller sphere to prevent issues from overlapping
+    if (glass) {
+        float n1 = inside ? m.ior : 1.f;
+        float n2 = inside ? 1.f : m.ior;
+        float eta = n1 / n2;
+
+        // Snell's law -> not valid on total internal reflection
+        float sin2T = eta * eta * (1.f - VoM * VoM);
+        bool reflect = true;
+        float cosT = 0.f;
+        if (sin2T < 1.f) {
+            cosT = sqrtf(1.f - sin2T);
+            float r0 = (n1 - n2) / (n1 + n2);
+            r0 *= r0;
+            float F = transFres(r0, n1 > n2 ? cosT : VoM);
+            reflect = randomFloat(rng) < F;
+        }
+
+        if (reflect) {
+            out.dir = 2.f * VoM * mw - view;
+            if (dot(out.dir, n) <= 0.f) return false;  // invalid reflection below surface
+        }
+        else {
+            out.dir = normalize(eta * (-view) + (eta * VoM - cosT) * mw);
+            out.refractive = true;
+            if (dot(out.dir, n) >= 0.f) return false;
+        }
+
+        float RoN = fabsf(dot(out.dir, n));
+        // fraction of facets visible from view dir + fraction visible from light dir
+        float G = smithG1(v.z, alpha) * smithG1(RoN, alpha);
+        out.weight = Vec3(G * common); // surviving energy 
+        return true;
+    }
+
+    // opaque
+    float r0d = (m.ior - 1.f) / (m.ior + 1.f); // base reflectance of dieletric
+    r0d *= r0d;
+    // metal base reflectance is just base color itself
+    Vec3 r0 = (1.f - m.metallic) * Vec3(r0d) + m.metallic * baseColor; // base reflectance
+    Vec3 F = opaqueFres(r0, VoM);
+
+    float fresLum = dot(F, Vec3(0.2126f, 0.7152f, 0.0722f)); // luminance of F
+    float pSpec = m.metallic >= 1.f ? 1.f : fminf(fmaxf(pSpec, 0.05f), 0.95f); // probability of choosing specular lobe
+    
+    if (randomFloat(rng) < pSpec) { // specular lobe
+        out.dir = 2.f * VoM * mw - view;
+        float RoN = dot(out.dir, n);
+        if (RoN <= EPSILON) return false;
+        float G = smithG1(v.z, alpha) * smithG1(RoN, alpha);
+        out.weight = F * (G * common / pSpec);
+    }
+    else { // diffuse lobe 
+        out.dir = normalize(n + randomUnitVector(rng));
+        out.weight = baseColor * (1.f - m.metallic) * (Vec3(1.f) - F) / (1.f - pSpec);
+    }
+    
+    return true;
+}
+
 OPTIX_RAYGEN_PROGRAM(image)() {
     const auto& data = optixLaunchParams;
+    const Material& mat = data.material;
     auto index = optixGetLaunchIndex();
     auto size = optixGetLaunchDimensions();
     unsigned state = 1u + index.x + size.x * index.y;
     Vec3 color(0.f);
     int grid = int(ceilf(sqrtf(float(data.samples))));
+    const float tuneAmbient = (1.f - mat.transmission) * (1.f - mat.metallic); // shouldn't have ambient fallback for non-diffuse surfaces
+    // make sure to up # max bounces to test transmissive materials 
     for (int sample = 0; sample < data.samples; ++sample) {
         float sx = data.view == View::Path ? randomFloat(state) : (sample % grid + 0.5f) / grid;
         float sy = data.view == View::Path ? randomFloat(state) : (sample / grid + 0.5f) / grid;
@@ -137,24 +281,46 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         Vec3 origin = data.camera.origin;
         Vec3 direction = normalize(data.camera.forward + x * data.camera.right + y * data.camera.up);
         Vec3 throughput(1.f);
-        for (int bounce = 0; bounce < 4; ++bounce) {
+        bool terminated = false;
+        for (int bounce = 0; bounce < 8; ++bounce) {
             SurfaceHit hit;
             owl::RayT<1, 2> ray(origin, direction, 1.e-5f, 1.e20f);
             owl::traceRay(data.world, ray, hit);
             if (!hit.found) {
                 float t = 0.5f * (direction.y + 1.f);
                 color += throughput * ((1.f - t) * Vec3(0.9f) + t * Vec3(0.45f, 0.65f, 0.95f));
+                terminated = true;
                 break;
             }
             if (data.view != View::Path) {
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
                 color += light * hit.albedo;
+                terminated = true;
                 break;
             }
-            throughput *= hit.albedo;
-            origin = hit.position + 1.e-5f * hit.normal;
-            direction = normalize(hit.normal + randomUnitVector(state));
+
+            // Beer-Lambert absorption computed w/ dist travelled inside a sphere
+            if (hit.inside) {
+                throughput *= Vec3(expf(-mat.absorption.x * hit.t), expf(-mat.absorption.y * hit.t), expf(-mat.absorption.z * hit.t));
+            }
+
+            // sample based on material
+            BsdfSample s;
+            if (!sampleMaterial(mat, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
+                terminated = true;
+                break;
+            }
+            throughput *= s.weight;
+
+            float side = s.refractive ? -1.f : 1.f;
+            origin = hit.position + side * EPSILON * hit.normal; // nudge the ray
+            direction = s.dir;
+
+            //throughput *= hit.albedo;
+            //origin = hit.position + 1.e-5f * hit.normal;
+            //direction = normalize(hit.normal + randomUnitVector(state))
         }
+        if (!terminated) color += throughput * Vec3(0.35f) * tuneAmbient;
     }
     color /= float(data.samples);
     color = Vec3(sqrtf(color.x), sqrtf(color.y), sqrtf(color.z));

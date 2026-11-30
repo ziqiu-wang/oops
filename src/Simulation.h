@@ -30,6 +30,7 @@ public:
     Diagnostics diagnostics();
     void saveGranularState(const std::string& path) const;
     View view = View::Path;
+    Material material;
 
     Settings settings;
     Response response;

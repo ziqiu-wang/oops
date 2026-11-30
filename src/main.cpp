@@ -16,7 +16,7 @@ using namespace oops;
 
 namespace
 {
-    void help()
+    void help() // displays options for userr 
     {
         std::cout << "Mochi sphere simulation (CUDA + OptiX)\n"
                      "  --live [--display-every N]  Show the simulation in a window (default N = 50)\n"
@@ -48,7 +48,7 @@ namespace
                      "  --timings FILE.csv         Phase and total wall times, excluding setup/warmup\n";
     }
 
-    void parentDirectory(const std::string &path)
+    void parentDirectory(const std::string &path) // create parent directory if it doesn't exist 
     {
         auto parent = std::filesystem::path(path).parent_path();
         if (!parent.empty())
@@ -80,11 +80,11 @@ int main(int argc, char **argv)
         bool live = false;
         int displayEvery = 50;
         // original vars
-        int count = 4096, steps = 1000, warmup = 0, rebuildEvery = 0, renderEvery = 0;
+        int count = 100000, steps = 1000, warmup = 0, rebuildEvery = 0, renderEvery = 0;
         int stateEvery = 0;
         unsigned seed = 1;
         bool validate = false, morton = false;
-        for (int i = 1; i < argc; ++i)
+        for (int i = 1; i < argc; ++i) // loop through each arg and set settings accordingly 
         {
             std::string option = argv[i];
             auto value = [&]() -> std::string
@@ -98,7 +98,7 @@ int main(int argc, char **argv)
                 help();
                 return 0;
             }
-            else if (option == "--input")
+            else if (option == "--input") 
                 input = value();
             else if (option == "--particles")
                 count = std::stoi(value());
@@ -198,6 +198,7 @@ int main(int argc, char **argv)
             else
                 throw std::runtime_error("Unknown option: " + option);
         }
+        // handle invalid inputs 
         if (count < 1 || steps < 0 || warmup < 0 || rebuildEvery < 0 || renderEvery < 0 || stateEvery < 0 || displayEvery < 1 || !(settings.dt > 0.f) || !(settings.stiffness > 0.f) || !(settings.restitution >= 0.f && settings.restitution <= 1.f))
             throw std::runtime_error("Invalid particle count, timestep, or simulation parameter.");
         if (!(settings.friction >= 0.f) || !(settings.tangentialStiffness > 0.f)
@@ -216,6 +217,7 @@ int main(int argc, char **argv)
         if (adaptiveBvh)
             rebuildEvery = -1; // validated above; Simulation::step treats -1 as adaptive
 
+        // initial = generated particle list based on input file/scene type 
         auto initial = input.empty() ? makeScene(count, scene, seed) : loadScene(input);
         if (!saveInput.empty())
         {
@@ -225,12 +227,13 @@ int main(int argc, char **argv)
         if (morton)
             mortonSort(initial);
         Simulation simulation(initial, settings, response);
-        simulation.view = view;
+        // bounced pathtracer w/ sky light source vs. single hit renderer w/ simple lighting 
+        simulation.view = view; 
         simulation.profile = profile;
         double measuredWall = 0.;
         int measuredSteps = 0;
 
-        if (validate)
+        if (validate) // validate computed forces?
         {
             simulation.computeForces();
             auto actual = simulation.contacts();
@@ -260,10 +263,10 @@ int main(int argc, char **argv)
                 simulation.step(rebuildEvery);
             cudaCheck(cudaDeviceSynchronize());
             simulation.timings = {};
-            auto start = std::chrono::steady_clock::now();
+            auto start = std::chrono::steady_clock::now(); // elapsed time 
             int stepCount = 0;
 
-            auto afterStep = [&]()
+            auto afterStep = [&]() // increment step count and optionally save to disk (particle state/image)
             {
                 ++stepCount;
                 if (stateEvery && stepCount % stateEvery == 0)
@@ -288,7 +291,7 @@ int main(int argc, char **argv)
                 panel.displayEvery = displayEvery;
                 panel.adaptiveBvh = rebuildEvery < 0;
                 const int fixedRebuildEvery = std::max(rebuildEvery, 0); // used while Adaptive BVH is unchecked
-                panel.pending = settings;
+                panel.pending = settings; // initially copy of current settings 
                 panel.view = int(view);
                 panel.samples = samples;
                 panel.profilePhases = profile;
@@ -305,16 +308,16 @@ int main(int argc, char **argv)
                     window.setLeftInset(panelInset(panel));
                     simulation.profile = panel.profilePhases;
                     simulation.view = View(panel.view);
-                    if (panel.resetRequested)
+                    if (panel.resetRequested) // reset scene 
                     {
-                        simulation.settings = panel.pending;
+                        simulation.settings = panel.pending; // update settings to current configuration 
                         simulation.response = panel.pending.physics == Physics::Mochi ? response : Response::Contacts;
-                        simulation.upload(initial);
+                        simulation.upload(initial); // upload initial scene 
                         stepCount = 0;
                         panel.diagnostics = {};
                         panel.resetRequested = false;
                     }
-                    if (panel.applySceneRequested)
+                    if (panel.applySceneRequested) // update settings to current configuration (staged settings)
                     {
                         panel.applySceneRequested = false;
                         auto generated = makeScene(panel.scene);
@@ -345,7 +348,7 @@ int main(int argc, char **argv)
                             panel.sceneStatus = status;
                         }
                     }
-                    if (panel.recording && !wasRecording)
+                    if (panel.recording && !wasRecording) // record a part of the simulation 
                     {
                         int take = 1;
                         while (std::filesystem::exists("out/recordings/take_" + std::to_string(take)))
@@ -366,12 +369,12 @@ int main(int argc, char **argv)
 
                     for (int i = 0; i < stepsThisFrame; ++i)
                     {
-                        simulation.step(panel.adaptiveBvh ? -1 : fixedRebuildEvery);
+                        simulation.step(panel.adaptiveBvh ? -1 : fixedRebuildEvery); // physics calculations
                         afterStep();
                     }
-                    if (panel.advancedStats)
+                    if (panel.advancedStats) // measurements of frame phases only works if advancedStats is true
                     {
-                        cudaDeviceSynchronize();
+                        cudaDeviceSynchronize(); // forces GPU work to finish in simulation.step
                     }
                     panel.stepsThisFrame = stepsThisFrame;
                     auto t1 = Clock::now(); // end of physics time
@@ -388,31 +391,31 @@ int main(int argc, char **argv)
                         }                   
                         window.unmap();
                     }
-                    auto t2 = Clock::now();
+                    auto t2 = Clock::now(); // end of rendering 
                     window.present();
                     if (panel.advancedStats && displayed % 15 == 0) panel.diagnostics = simulation.diagnostics();
-                    auto t3 = Clock::now();
-                    float frameSeconds = ms(t0, t3) / 1000.f;
+                    auto t3 = Clock::now(); // end of present 
+                    float frameSeconds = ms(t0, t3) / 1000.f; // frame in seconds
                     if (frameSeconds > 0.f)
                     {
-                        smooth(panel.stepsPerSecond, stepsThisFrame / frameSeconds);
-                        panel.realtimeFactor = panel.stepsPerSecond * simulation.settings.dt;
+                        smooth(panel.stepsPerSecond, stepsThisFrame / frameSeconds); // number of steps per second 
+                        panel.realtimeFactor = panel.stepsPerSecond * simulation.settings.dt; // compare simulated seconds & real time 
                     }
                     if (panel.advancedStats)
                     {
-                        smooth(panel.physicsMs, ms(t0, t1));
-                        smooth(panel.renderMs, ms(t1, t2));
-                        smooth(panel.presentMs, ms(t2, t3));
-                        panel.frameHistory[panel.historyIndex] = ms(t0, t3);
+                        smooth(panel.physicsMs, ms(t0, t1)); // physics time 
+                        smooth(panel.renderMs, ms(t1, t2)); // render time (turn off I/O)
+                        smooth(panel.presentMs, ms(t2, t3)); // present time
+                        panel.frameHistory[panel.historyIndex] = ms(t0, t3); // entire frame time 
                         panel.historyIndex = (panel.historyIndex + 1) % 120;
                         if (stepsThisFrame > 0)
                         {
                             const Timings &now = simulation.timings;
                             float n = float(stepsThisFrame);
-                            smooth(panel.accelMs, float(now.accel - before.accel) / n);
-                            smooth(panel.queryMs, float(now.query - before.query) / n);
-                            smooth(panel.responseMs, float(now.response - before.response) / n);
-                            smooth(panel.integrateMs, float(now.integrate - before.integrate) / n);
+                            smooth(panel.accelMs, float(now.accel - before.accel) / n); // time to update bvh (refit/rebuild)
+                            smooth(panel.queryMs, float(now.query - before.query) / n); // time to find contacts
+                            smooth(panel.responseMs, float(now.response - before.response) / n); // time to resolve contacts
+                            smooth(panel.integrateMs, float(now.integrate - before.integrate) / n); // time to move particles using forces 
                         }
                     }
                     ++displayed;
@@ -439,7 +442,7 @@ int main(int argc, char **argv)
             const auto &t = simulation.timings;
             std::cout << initial.size() << " particles, " << stepCount << " measured steps\n"
                       << "accel=" << t.accel << " query=" << t.query << " response=" << t.response
-                      << " integrate=" << t.integrate << " wall=" << total << " ms\n";
+                      << " integrate=" << t.integrate << " bvh=" << t.bvh << " wall=" << total << " ms\n";
             if (!simulation.profile)
                 std::cout << "Phase timers are asynchronous; use --profile for phase measurements.\n";
             if (!timingFile.empty())

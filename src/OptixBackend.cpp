@@ -101,6 +101,10 @@ void OptixBackend::setView(View view, const unsigned* contactFlags) {
     launch_.contactFlags = contactFlags;
 }
 
+void OptixBackend::setMaterial(const Material& material) {
+    launch_.material = material;
+}
+
 void OptixBackend::update(bool rebuild) {
     if (rebuild) {
         owlGroupBuildAccel(impl_->geometryGroup);
