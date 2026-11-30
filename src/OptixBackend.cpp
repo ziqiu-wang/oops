@@ -12,6 +12,10 @@ struct OptixBackend::Impl {
     OWLContext context;
     OWLGroup geometryGroup, world;
     OWLGeom geometry;
+    OWLGeomType meshType;
+    OWLGroup meshGroup = nullptr, renderWorld = nullptr;
+    std::vector<OWLGeom> meshGeoms;
+    std::vector<OWLBuffer> meshBuffers;
     OWLRayGen query, image;
     OWLParams params;
     cudaEvent_t cudaReady, accelReady;
@@ -33,6 +37,14 @@ struct OptixBackend::Impl {
         owlGeomTypeSetIntersectProg(type, 0, module, "collision");
         owlGeomTypeSetIntersectProg(type, 1, module, "sphere");
         owlGeomTypeSetClosestHit(type, 1, module, "surface");
+        OWLVarDecl meshVars[] = {
+            {"vertices", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, vertices)},
+            {"triangles", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, triangles)},
+            {"color", OWL_FLOAT3, OWL_OFFSETOF(MeshGeomData, color)},
+            {nullptr}
+        };
+        meshType = owlGeomTypeCreate(context, OWL_TRIANGLES, sizeof(MeshGeomData), meshVars, -1);
+        owlGeomTypeSetClosestHit(meshType, 1, module, "meshSurface");
         OWLVarDecl noVars[] = {{nullptr}};
         query = owlRayGenCreate(context, module, "query", 0, noVars, -1);
         image = owlRayGenCreate(context, module, "image", 0, noVars, -1);
@@ -86,6 +98,42 @@ void OptixBackend::resize(Particle* particles, int count) {
     particleCount_ = count;
     launch_.particles = particles;
     launch_.world = owlGroupGetTraversable(impl_->world, 0);
+}
+
+void OptixBackend::setMeshes(const std::vector<TriangleMesh>& meshes, const std::vector<Vec3>& colors) {
+    auto& m = *impl_;
+    if (m.renderWorld) owlGroupRelease(m.renderWorld);
+    if (m.meshGroup) owlGroupRelease(m.meshGroup);
+    for (OWLGeom geom : m.meshGeoms) owlGeomRelease(geom);
+    for (OWLBuffer buffer : m.meshBuffers) owlBufferRelease(buffer);
+    m.renderWorld = m.meshGroup = nullptr;
+    m.meshGeoms.clear();
+    m.meshBuffers.clear();
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        const TriangleMesh& mesh = meshes[i];
+        if (mesh.triangles.empty()) continue;
+        OWLBuffer vertices = owlDeviceBufferCreate(m.context, OWL_FLOAT3, mesh.vertices.size(), mesh.vertices.data());
+        OWLBuffer triangles = owlDeviceBufferCreate(m.context, OWL_UINT3, mesh.triangles.size(), mesh.triangles.data());
+        OWLGeom geom = owlGeomCreate(m.context, m.meshType);
+        owlTrianglesSetVertices(geom, vertices, mesh.vertices.size(), sizeof(Vec3), 0);
+        owlTrianglesSetIndices(geom, triangles, mesh.triangles.size(), sizeof(Triangle), 0);
+        owlGeomSetBuffer(geom, "vertices", vertices);
+        owlGeomSetBuffer(geom, "triangles", triangles);
+        Vec3 color = i < colors.size() ? colors[i] : Vec3(0.62f, 0.66f, 0.72f);
+        owlGeomSet3f(geom, "color", color.x, color.y, color.z);
+        m.meshGeoms.push_back(geom);
+        m.meshBuffers.push_back(vertices);
+        m.meshBuffers.push_back(triangles);
+    }
+    if (!m.meshGeoms.empty()) {
+        m.meshGroup = owlTrianglesGeomGroupCreate(m.context, m.meshGeoms.size(), m.meshGeoms.data());
+        owlGroupBuildAccel(m.meshGroup);
+        OWLGroup children[] = {m.geometryGroup, m.meshGroup};
+        m.renderWorld = owlInstanceGroupCreate(m.context, 2, children, nullptr, nullptr, OWL_MATRIX_FORMAT_OWL,
+                                               OPTIX_BUILD_FLAG_PREFER_FAST_TRACE);
+        owlGroupBuildAccel(m.renderWorld);
+    }
+    owlBuildSBT(m.context);
 }
 
 void OptixBackend::waitForCuda() {
@@ -165,7 +213,13 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
     launch_.pixels = devicePixels;
     launch_.camera = camera;
     launch_.samples = samples;
-    impl_->run(impl_->image, launch_, width, height);
+    
+    LaunchData data = launch_;
+    if (impl_->renderWorld) {
+        owlGroupBuildAccel(impl_->renderWorld);
+        data.world = owlGroupGetTraversable(impl_->renderWorld, 0);
+    }
+    impl_->run(impl_->image, data, width, height);
 }
 
 std::vector<uint32_t> OptixBackend::render(const Camera& camera, int width,

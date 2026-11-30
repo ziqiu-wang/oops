@@ -6,6 +6,7 @@
 #include "FluidSolver.h"
 #include "GpuTimer.h"
 #include "bvhOptimizer.h"
+#include "MeshCollider.h"
 #include <memory>
 
 namespace oops {
@@ -34,6 +35,8 @@ public:
     void saveGranularState(const std::string& path) const;
     View view = View::Path;
     bool showBoundaries = true;
+    void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
+    const std::vector<TriangleMesh>& meshes() const { return meshList_; }
 
     Settings settings;
     Response response;
@@ -65,6 +68,11 @@ private:
     bool adaptiveBvh_ = false, lastRebuilt_ = false;
     float lastAccelMs_ = 0.f, lastQueryMs_ = 0.f;
     std::unique_ptr<OptixBackend> backend_;
+
+    MeshCollider meshes_;
+    std::vector<TriangleMesh> meshList_;
+    void refreshMeshes();
+
 };
 
 void writeImage(const std::string& path, int width, int height,

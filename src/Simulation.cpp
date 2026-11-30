@@ -66,6 +66,23 @@ namespace oops
             syncIf(profile);
             timings.response += elapsed(start);
         }
+        meshes_.apply(particles_.data(), nullptr, forces_.data(), nullptr, nullptr, int(particles_.size()), settings);
+    }
+
+        void Simulation::setMeshes(const std::vector<TriangleMesh> &worldMeshes, const std::vector<Vec3> &colors)
+    {
+        meshList_ = worldMeshes;
+        backend_->setMeshes(meshList_, colors);
+        refreshMeshes();
+    }
+
+    void Simulation::refreshMeshes()
+    {
+        float margin = 0.f;
+        for (const auto &p : particles())
+            margin = std::max(margin, p.radius);
+        meshes_.set(meshList_, margin);
+        forcesReady_ = false;
     }
 
     void Simulation::step(int rebuildEvery)
@@ -156,6 +173,8 @@ namespace oops
         }
         fluidRenderDirty_ = false;
         particles_.upload(particles);
+        if (!meshList_.empty())
+            refreshMeshes();
         forces_.clear();
         oldAccelerations_.clear();
         history_.reset();
@@ -263,6 +282,7 @@ namespace oops
                        contactFlags_.data(), backend_->deviceContacts(), pairs, settings, advance);
         applyWalls(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                    contactFlags_.data(), wallHistory_.data(), count, settings, advance);
+        meshes_.apply(particles_.data(), omega_.data(), forces_.data(), torques_.data(), contactFlags_.data(), count, settings);
         syncIf(profile);
         timings.response += elapsed(start);
         forcesReady_ = true;

@@ -33,7 +33,12 @@ FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.5)
 
-FetchContent_MakeAvailable(glfw glew imgui)
+FetchContent_Declare(tinyobjloader
+    GIT_REPOSITORY https://github.com/tinyobjloader/tinyobjloader.git
+    GIT_TAG v2.0.0rc13
+    SOURCE_SUBDIR header-only)
+
+FetchContent_MakeAvailable(glfw glew imgui tinyobjloader)
 
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -46,14 +51,15 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 
-add_library(oops_common src/Scene.cpp src/Reference.cpp src/CustomScene.cpp)
+add_library(oops_common src/Scene.cpp src/Reference.cpp src/CustomScene.cpp src/Mesh.cpp)
 target_include_directories(oops_common PUBLIC src external/owl/include)
+target_include_directories(oops_common PRIVATE ${tinyobjloader_SOURCE_DIR})
 
 embed_ptx(OUTPUT_TARGET mochi_ptx
     PTX_LINK_LIBRARIES owl::owl
     SOURCES src/OptixPrograms.cu)
 
-add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/FluidSolver.cu src/Simulation.cpp src/Render.cpp)
+add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/FluidSolver.cu src/Simulation.cpp src/Render.cpp src/MeshCollider.cu)
 target_link_libraries(oops_gpu PUBLIC oops_common owl::owl CUDA::cudart PRIVATE mochi_ptx stb_image)
 
 add_library(oops_window src/Window.cpp)

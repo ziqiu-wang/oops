@@ -96,7 +96,7 @@ namespace oops
         return std::max(1, int(lattice * fill));
     }
 
-    std::vector<Particle> makeScene(const SceneDesc &desc)
+    std::vector<Particle> makeScene(const SceneDesc &desc, const std::vector<TriangleMesh> &obstacles)
     {
         float largest = 0.f;
         for (const Block &block : desc.blocks)
@@ -132,8 +132,9 @@ namespace oops
                         bool outside = false;
                         for (int axis = 0; axis < 3; ++axis)
                             outside |= position[axis] < radius || position[axis] > desc.boxWidth - radius;
-                        if (outside || grid.overlaps(position, radius))
+                        if (outside || grid.overlaps(position, radius) || touchesMesh(obstacles, position, radius)) {
                             continue;
+                        }
 
                         Particle p;
                         p.position = position;

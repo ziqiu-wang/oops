@@ -421,7 +421,7 @@ int main(int argc, char **argv)
                     if (panel.applySceneRequested)
                     {
                         panel.applySceneRequested = false;
-                        auto generated = makeScene(panel.scene);
+                        auto generated = makeScene(panel.scene, simulation.meshes());
                         if (generated.empty())
                         {
                             panel.sceneStatus = "No grains fit: check that the blocks are inside the box.";
@@ -439,6 +439,21 @@ int main(int argc, char **argv)
                                           int(granularInitial.size()), simulation.settings.dt);
                             panel.sceneStatus = status;
                         }
+                    }
+                    if (panel.meshesChanged)
+                    {
+                        panel.meshesChanged = false;
+                        std::vector<TriangleMesh> world;
+                        std::vector<Vec3> colors;
+                        for (const MeshItem &item : panel.meshes)
+                        {
+                            TriangleMesh mesh = item.local;
+                            for (Vec3 &v : mesh.vertices)
+                                v *= item.size;
+                            world.push_back(placeMesh(mesh, item.position, item.rotation));
+                            colors.push_back(item.color);
+                        }
+                        simulation.setMeshes(world, colors);
                     }
                     if (panel.recording && !wasRecording)
                     {

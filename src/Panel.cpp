@@ -103,6 +103,81 @@ namespace oops
             ImGui::PopItemWidth();
         }
 
+        void drawMeshSection(PanelState &state, float uiScale)
+        {
+            ImGui::SeparatorText("Meshes");
+            ImGui::PushID("mesh");
+            ImGui::PushItemWidth(-100.f * uiScale);
+            
+            static const char *shapes[] = {"Plane", "Open box", "Funnel", "Bowl"};
+            ImGui::Combo("Shape", &state.newShape, shapes, 4);
+            ImGui::SameLine();
+            if (ImGui::Button("Add"))
+            {
+                MeshItem item;
+                item.path = shapes[state.newShape];
+                item.shape = state.newShape;
+                item.local = makeShape(MeshShape(item.shape), item.opening);
+                state.meshes.push_back(item);
+                state.selectedMesh = int(state.meshes.size()) - 1;
+                state.meshesChanged = true;
+            }
+            if (!state.meshError.empty())
+                ImGui::TextWrapped("%s", state.meshError.c_str());
+            // if (state.pending.physics == Physics::Fluid)s
+            //     ImGui::TextDisabled("Water passes through meshes for now.");
+
+            for (int i = 0; i < int(state.meshes.size()); ++i)
+            {
+                const std::string &path = state.meshes[i].path;
+                std::string label = std::to_string(i + 1) + ": " + path.substr(path.find_last_of("/\\") + 1);
+                if (ImGui::Selectable(label.c_str(), i == state.selectedMesh))
+                    state.selectedMesh = i;
+            }
+            if (state.selectedMesh >= 0 && state.selectedMesh < int(state.meshes.size()))
+            {
+                MeshItem &mesh = state.meshes[state.selectedMesh];
+                bool changed = ImGui::DragFloat3("Position", &mesh.position.x, 0.005f);
+                changed |= ImGui::DragFloat3("Rotation", &mesh.rotation.x, 0.5f, -360.f, 360.f, "%.0f deg");
+                changed |= ImGui::SliderFloat("Size", &mesh.size, 0.02f, 2.f, "%.2f m", ImGuiSliderFlags_Logarithmic);
+                changed |= ImGui::ColorEdit3("Color", &mesh.color.x);
+                if (mesh.shape == int(MeshShape::Funnel) && ImGui::SliderFloat("Outlet", &mesh.opening, 0.02f, 0.9f, "%.2f"))
+                {
+                    mesh.local = makeShape(MeshShape::Funnel, mesh.opening);
+                    changed = true;
+                }
+                if (ImGui::Button("Remove"))
+                {
+                    state.meshes.erase(state.meshes.begin() + state.selectedMesh);
+                    state.selectedMesh = std::min(state.selectedMesh, int(state.meshes.size()) - 1);
+                    changed = true;
+                }
+                state.meshesChanged |= changed;
+            }
+            ImGui::PopItemWidth();
+            ImGui::PopID();
+
+            ImGui::InputText("OBJ path", state.meshPath, sizeof(state.meshPath));
+            if (ImGui::Button("Load") && state.meshPath[0])
+            {
+                try
+                {
+                    MeshItem item;
+                    item.path = state.meshPath;
+                    item.path.erase(std::remove(item.path.begin(), item.path.end(), '"'), item.path.end());
+                    item.local = loadObj(item.path, 1.f);
+                    state.meshes.push_back(item);
+                    state.selectedMesh = int(state.meshes.size()) - 1;
+                    state.meshesChanged = true;
+                    state.meshError.clear();
+                }
+                catch (const std::exception &error)
+                {
+                    state.meshError = error.what();
+                }
+            }
+        }
+
     } // namespace
 
     float drawPanel(Simulation &simulation, PanelState &state, float uiScale)
@@ -262,6 +337,8 @@ namespace oops
 
         if (state.pending.physics != Physics::Fluid)
             drawSceneSection(state, uiScale);
+
+        drawMeshSection(state, uiScale);
 
         // stat buttons
         ImGui::Checkbox("Show FPS", &state.showFps);

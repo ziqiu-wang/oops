@@ -2,10 +2,13 @@
 
 #include "Types.h"
 #include <optix_types.h>
+#include "Mesh.h"
 
 namespace oops {
 
 struct GeometryData { Particle* particles; float neighborRadius; };
+
+struct MeshGeomData { Vec3* vertices; Triangle* triangles; Vec3 color; };
 
 struct Camera {
     Vec3 origin, forward, right, up;

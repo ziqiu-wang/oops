@@ -7,6 +7,18 @@ namespace oops
 
     enum class FluidPreset { DamBreak, Pool, InputFile };
 
+    struct MeshItem
+    {
+        std::string path;
+        TriangleMesh local;
+        int shape = -1;
+        float opening = 0.2f; // for funnel
+        float size = 0.5f;
+        Vec3 position{0.5f, 0.5f, 0.5f};
+        Vec3 rotation{0.f};
+        Vec3 color{0.5f, 0.5f, 0.5f};
+    };
+
     struct PanelState
     {
         int zoomIndex = 1;
@@ -51,6 +63,14 @@ namespace oops
         int fluidInputCount = 0;
         float fluidBoxWidth = 1.f;
         std::string fluidSceneError;
+
+        std::vector<MeshItem> meshes;
+        int selectedMesh = -1;
+        char meshPath[260] = "";
+        std::string meshError;
+        bool meshesChanged = false;
+        int newShape = 2;
+
     };
 
     float drawPanel(Simulation &simulation, PanelState &state, float uiScale);

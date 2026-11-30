@@ -115,6 +115,20 @@ OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
     hit.found = true;
 }
 
+OPTIX_CLOSEST_HIT_PROGRAM(meshSurface)() {
+    auto& hit = owl::getPRD<SurfaceHit>();
+    const auto& mesh = owl::getProgramData<MeshGeomData>();
+    Triangle t = mesh.triangles[optixGetPrimitiveIndex()];
+    Vec3 a = mesh.vertices[t.a], b = mesh.vertices[t.b], c = mesh.vertices[t.c];
+    Vec3 direction = optixGetWorldRayDirection();
+    hit.distance = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.distance * direction;
+    hit.normal = normalize(cross(b - a, c - a));
+    if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
+    hit.albedo = mesh.color;
+    hit.found = true;
+}
+
 OPTIX_MISS_PROGRAM(sky)() { owl::getPRD<SurfaceHit>().found = false; }
 
 __device__ float randomFloat(unsigned& state) {

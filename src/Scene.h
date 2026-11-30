@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Types.h"
+#include "Mesh.h"
 #include <string>
 #include <vector>
 
@@ -43,7 +44,7 @@ namespace oops
         const char *name;
         SceneDesc scene;
     };
-    std::vector<Particle> makeScene(const SceneDesc &desc);
+    std::vector<Particle> makeScene(const SceneDesc &desc, const std::vector<TriangleMesh> &obstacles = {});
     int estimateCount(const Block &block);
     float stableDt(const std::vector<Particle> &particles, float stiffness);
     std::vector<Preset> scenePresets();
