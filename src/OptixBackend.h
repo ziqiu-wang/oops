@@ -18,6 +18,7 @@ public:
     void update(bool rebuild);
     void waitForCuda(); // Order default-stream physics before OWL's two streams.
     void setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries);
+    void setMaterial(const Material& material);
     unsigned findContacts(const Settings& settings);
     void setNeighborRadius(float radius);
     unsigned findNeighbors(float radius);

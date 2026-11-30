@@ -72,8 +72,10 @@ OPTIX_RAYGEN_PROGRAM(query)() {
 
 struct SurfaceHit {
     Vec3 position, normal, albedo;
-    float distance;
+    float t = 0.f;
     bool found = false;
+    bool inside = false;
+    bool mesh = false;
 };
 
 OPTIX_INTERSECT_PROGRAM(sphere)() {
@@ -98,12 +100,14 @@ OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
     unsigned id = optixGetPrimitiveIndex();
     const Particle& p = optixLaunchParams.particles[id];
     Vec3 direction = optixGetWorldRayDirection();
-    hit.distance = optixGetRayTmax();
-    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.distance * direction;
-    hit.normal = normalize(hit.position - p.position);
-    if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
+    hit.t = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.t * direction;
+    Vec3 outward = normalize(hit.position - p.position);
+    hit.inside = dot(outward, direction) > 0.f;
+    hit.normal = hit.inside ? -outward : outward;
+    const Material& m = optixLaunchParams.material;
     float shade = float((id * 2654435761u) >> 24) / 255.f;
-    hit.albedo = Vec3(0.65f + 0.2f * shade, 0.38f + 0.2f * shade, 0.16f + 0.18f * shade);
+    hit.albedo = m.baseColor * (1.f + m.tintStrength * 0.6f * (shade - 0.5f));
     if (optixLaunchParams.view == View::Speed) {
         float speed = fminf(1.f, length(p.velocity) / 0.5f);
         hit.albedo = (1.f - speed) * Vec3(0.1f, 0.3f, 0.9f) + speed * Vec3(1.f, 0.2f, 0.05f);
@@ -121,12 +125,13 @@ OPTIX_CLOSEST_HIT_PROGRAM(meshSurface)() {
     Triangle t = mesh.triangles[optixGetPrimitiveIndex()];
     Vec3 a = mesh.vertices[t.a], b = mesh.vertices[t.b], c = mesh.vertices[t.c];
     Vec3 direction = optixGetWorldRayDirection();
-    hit.distance = optixGetRayTmax();
-    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.distance * direction;
+    hit.t = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.t * direction;
     hit.normal = normalize(cross(b - a, c - a));
     if (dot(hit.normal, direction) > 0.f) hit.normal = -hit.normal;
     hit.albedo = mesh.color;
     hit.found = true;
+    hit.mesh = true;
 }
 
 OPTIX_MISS_PROGRAM(sky)() { owl::getPRD<SurfaceHit>().found = false; }
@@ -190,14 +195,144 @@ __device__ Vec3 drawBoundaries(RenderBoundaries bounds, Vec3 origin, Vec3 direct
     return (1.f - alpha) * color + alpha * lineColor;
 }
 
+struct BsdfSample { Vec3 dir, weight; bool refractive; };
+
+constexpr float twoPi = 6.283185307f;
+constexpr float sqrtOneThird = 0.577350269f;
+constexpr float bsdfEpsilon = 1.e-4f;
+
+__device__ void toTangent(Vec3 n, Vec3& t, Vec3& b) {
+    Vec3 notNormal;
+    if (fabsf(n.x) < sqrtOneThird) {
+        notNormal = Vec3(1.f, 0.f, 0.f);
+    }
+    else if (fabsf(n.y) < sqrtOneThird) {
+        notNormal = Vec3(0.f, 1.f, 0.f);
+    }
+    else {
+        notNormal = Vec3(0.f, 0.f, 1.f);
+    }
+    t = normalize(cross(n, notNormal));
+    b = normalize(cross(n, t));
+}
+
+__device__ float transFres(float r0, float cosine) {
+    float k = 1.f - cosine;
+    float e = k * k * k * k * k;
+    return r0 + (1.f - r0) * e;
+}
+
+__device__ Vec3 opaqueFres(Vec3 r0, float cosine) {
+    float k = 1.f - cosine;
+    float e = k * k * k * k * k;
+    return r0 + (1.f - r0) * e;
+}
+
+__device__ float smithG1(float c, float a) {
+    return 2.f * c / (c + sqrtf(a * a + (1.f - a * a) * c * c));
+}
+__device__ Vec3 sampleGGXNorm(float alpha, float u1, float u2) {
+    float a2 = alpha * alpha;
+
+    float cosT = sqrtf((1.f - u1) / ((a2 - 1.f) * u1 + 1.f));
+    cosT = fminf(fmaxf(cosT, 0.f), 1.f);
+    float sinT = sqrtf(fmaxf(0.f, 1.f - cosT * cosT));
+
+    float phi = twoPi * u2;
+
+    return Vec3(sinT * cosf(phi), sinT * sinf(phi), cosT);
+}
+
+__device__ bool sampleMaterial(const Material& m, Vec3 baseColor, Vec3 n, Vec3 view, bool inside, unsigned& rng, BsdfSample& out) {
+    out.refractive = false;
+
+    // tangent frame
+    Vec3 t, b;
+    toTangent(n, t, b);
+    Vec3 v(dot(view, t), dot(view, b), dot(view, n)); // view in tangent space
+    if (v.z < bsdfEpsilon) return false;
+
+    // microfacet normal
+    float alpha = fmaxf(m.roughness * m.roughness, bsdfEpsilon);
+    Vec3 mn = sampleGGXNorm(alpha, randomFloat(rng), randomFloat(rng));
+    float VoM = dot(v, mn);
+    if (VoM <= bsdfEpsilon || mn.z <= bsdfEpsilon) return false;
+    Vec3 mw = mn.x * t + mn.y * b + mn.z * n; // world space microfacet normal
+
+    // Shadowing and masking factor.
+    float common = VoM / (v.z * mn.z);
+
+    float pGlass = m.transmission * (1.f - m.metallic);
+    bool glass = inside || randomFloat(rng) < pGlass; // can only get inside if glass material
+    if (glass) {
+        float n1 = inside ? m.ior : 1.f;
+        float n2 = inside ? 1.f : m.ior;
+        float eta = n1 / n2;
+
+        // Snell's law -> not valid on total internal reflection
+        float sin2T = eta * eta * (1.f - VoM * VoM);
+        bool reflect = true;
+        float cosT = 0.f;
+        if (sin2T < 1.f) {
+            cosT = sqrtf(1.f - sin2T);
+            float r0 = (n1 - n2) / (n1 + n2);
+            r0 *= r0;
+            float F = transFres(r0, n1 > n2 ? cosT : VoM);
+            reflect = randomFloat(rng) < F;
+        }
+
+        if (reflect) {
+            out.dir = 2.f * VoM * mw - view;
+            if (dot(out.dir, n) <= 0.f) return false;  // invalid reflection below surface
+        }
+        else {
+            out.dir = normalize(eta * (-view) + (eta * VoM - cosT) * mw);
+            out.refractive = true;
+            if (dot(out.dir, n) >= 0.f) return false;
+        }
+
+        float RoN = fabsf(dot(out.dir, n));
+        // fraction of facets visible from view dir + fraction visible from light dir
+        float G = smithG1(v.z, alpha) * smithG1(RoN, alpha);
+        out.weight = Vec3(G * common);
+        return true;
+    }
+
+    // opaque
+    float r0d = (m.ior - 1.f) / (m.ior + 1.f); // base reflectance of dieletric
+    r0d *= r0d;
+    // metal base reflectance is just base color itself
+    Vec3 r0 = (1.f - m.metallic) * Vec3(r0d) + m.metallic * baseColor; // base reflectance
+    Vec3 F = opaqueFres(r0, VoM);
+
+    float fresLum = dot(F, Vec3(0.2126f, 0.7152f, 0.0722f)); // luminance of F
+    float pSpec = m.metallic >= 1.f ? 1.f : fminf(fmaxf(fresLum, 0.05f), 0.95f);
+
+    if (randomFloat(rng) < pSpec) { // specular lobe
+        out.dir = 2.f * VoM * mw - view;
+        float RoN = dot(out.dir, n);
+        if (RoN <= 0.f) return false;
+        float G = smithG1(v.z, alpha) * smithG1(RoN, alpha);
+        out.weight = F * (G * common / pSpec);
+    }
+    else { // diffuse lobe
+        out.dir = normalize(n + randomUnitVector(rng));
+        out.weight = baseColor * (1.f - m.metallic) * (Vec3(1.f) - F) / (1.f - pSpec);
+    }
+
+    return true;
+}
+
 OPTIX_RAYGEN_PROGRAM(image)() {
     const auto& data = optixLaunchParams;
+    const Material& mat = data.material;
     auto index = optixGetLaunchIndex();
     auto size = optixGetLaunchDimensions();
     unsigned state = 1u + index.x + size.x * index.y;
     Vec3 color(0.f);
     const float pixelAngle = 2.f * length(data.camera.up) / size.y;
     int grid = int(ceilf(sqrtf(float(data.samples))));
+    const float diffuseWeight = (1.f - mat.transmission) * (1.f - mat.metallic);
     for (int sample = 0; sample < data.samples; ++sample) {
         float sx = data.view == View::Path ? randomFloat(state) : (sample % grid + 0.5f) / grid;
         float sy = data.view == View::Path ? randomFloat(state) : (sample / grid + 0.5f) / grid;
@@ -208,29 +343,55 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         Vec3 direction = cameraDirection;
         Vec3 throughput(1.f);
         Vec3 sampleColor(0.f);
-        float particleDepth = 1.e20f;
-        for (int bounce = 0; bounce < 4; ++bounce) {
+        float surfaceDepth = 1.e20f;
+        bool hitParticle = false;
+        bool terminated = false;
+        for (int bounce = 0; bounce < 8; ++bounce) {
             SurfaceHit hit;
             owl::RayT<1, 2> ray(origin, direction, 1.e-5f, 1.e20f);
             owl::traceRay(data.world, ray, hit);
             if (!hit.found) {
                 float t = 0.5f * (direction.y + 1.f);
                 sampleColor = throughput * ((1.f - t) * Vec3(0.9f) + t * Vec3(0.45f, 0.65f, 0.95f));
+                terminated = true;
                 break;
             }
-            if (bounce == 0) particleDepth = hit.distance;
+            if (bounce == 0) surfaceDepth = hit.t;
             if (data.view != View::Path) {
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
                 sampleColor = light * hit.albedo;
+                terminated = true;
                 break;
             }
-            throughput *= hit.albedo;
-            origin = hit.position + 1.e-5f * hit.normal;
-            direction = normalize(hit.normal + randomUnitVector(state));
+            if (hit.mesh) {
+                // Obstacles have their own opaque color.
+                throughput *= hit.albedo;
+                origin = hit.position + 1.e-5f * hit.normal;
+                direction = normalize(hit.normal + randomUnitVector(state));
+                continue;
+            }
+
+            hitParticle = true;
+            // Attenuate by the distance traveled through the particle.
+            if (hit.inside) {
+                throughput *= Vec3(expf(-mat.absorption.x * hit.t), expf(-mat.absorption.y * hit.t), expf(-mat.absorption.z * hit.t));
+            }
+
+            BsdfSample s;
+            if (!sampleMaterial(mat, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
+                terminated = true;
+                break;
+            }
+            throughput *= s.weight;
+
+            float side = s.refractive ? -1.f : 1.f;
+            origin = hit.position + side * bsdfEpsilon * hit.normal;
+            direction = s.dir;
         }
+        if (!terminated) sampleColor = throughput * Vec3(0.35f) * (hitParticle ? diffuseWeight : 1.f);
         if (data.boundaries.walls)
             sampleColor = drawBoundaries(data.boundaries, data.camera.origin, cameraDirection,
-                                         particleDepth, pixelAngle, sampleColor);
+                                         surfaceDepth, pixelAngle, sampleColor);
         color += sampleColor;
     }
     color /= float(data.samples);

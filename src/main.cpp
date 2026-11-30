@@ -551,6 +551,8 @@ int main(int argc, char **argv)
             std::cout << simulation.particleCount() << " particles, " << stepCount << " measured steps\n"
                       << "accel=" << t.accel << " query=" << t.query << " response=" << t.response
                       << " integrate=" << t.integrate << " wall=" << total << " ms\n";
+            if (adaptiveBvh)
+                std::cout << "Adaptive BVH GPU time: " << t.bvh << " ms\n";
             if (!simulation.profile)
                 std::cout << "Phase timers are asynchronous; use --profile for phase measurements.\n";
             if (!timingFile.empty())

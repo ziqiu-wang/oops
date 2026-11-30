@@ -19,6 +19,16 @@ struct RenderBoundaries {
     unsigned walls = 0;
 };
 
+struct Material {
+    float metallic = 0.f;
+    float roughness = 0.5f;
+    float transmission = 0.f;
+    float ior = 1.5f;
+    Vec3 absorption = Vec3(1.f);
+    float tintStrength = 1.f;
+    Vec3 baseColor = Vec3(0.65f, 0.38f, 0.16f);
+};
+
 struct LaunchData {
     OptixTraversableHandle world = 0;
     Particle* particles = nullptr;
@@ -36,6 +46,7 @@ struct LaunchData {
     View view = View::Path;
     const unsigned* contactFlags = nullptr;
     RenderBoundaries boundaries;
+    Material material;
 };
 
 } // namespace oops

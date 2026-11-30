@@ -35,6 +35,7 @@ public:
     void saveGranularState(const std::string& path) const;
     View view = View::Path;
     bool showBoundaries = true;
+    Material material;
     void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
     const std::vector<TriangleMesh>& meshes() const { return meshList_; }
 

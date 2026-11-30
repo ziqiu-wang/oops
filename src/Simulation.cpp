@@ -136,6 +136,7 @@ namespace oops
         {
             accelGpu_.end(backend_->defaultStream());
             lastAccelMs_ = accelGpu_.elapsedTime();
+            timings.bvh += lastAccelMs_;
         }
         syncIf(profile);
         timings.accel += elapsed(start);
@@ -247,6 +248,7 @@ namespace oops
         unsigned visibleWalls = showBoundaries && settings.boxWidth > 0.f ? settings.walls : 0;
         backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr,
                           {settings.boxWidth, visibleWalls});
+        backend_->setMaterial(material);
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         if (fluidRenderDirty_) {
             backend_->update(false);

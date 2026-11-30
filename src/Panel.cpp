@@ -23,6 +23,25 @@ namespace oops
             ImGui::End();
         }
 
+        void drawCustomMatSection(Material& material, bool pathTraced) {
+            ImGui::SeparatorText("Custom Material");
+            ImGui::BeginDisabled(!pathTraced);
+            ImGui::PushItemWidth(-130.f);
+
+            const ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+            ImGui::SliderFloat("Transmission", &material.transmission, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SliderFloat("Metallic", &material.metallic, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SliderFloat("Roughness", &material.roughness, 0.f, 1.f, "%.2f", clamp);
+            ImGui::SliderFloat("IOR", &material.ior, 1.f, 2.5f, "%.2f", clamp);
+            ImGui::ColorEdit3("Base color", &material.baseColor.x);
+            ImGui::ColorEdit3("Absorption", &material.absorption.x);
+            ImGui::SliderFloat("Per-grain variation", &material.tintStrength, 0.f, 1.f, "%.2f", clamp);
+
+            ImGui::PopItemWidth();
+            ImGui::EndDisabled();
+            if (!pathTraced) ImGui::TextDisabled("Select the Path traced view to use these");
+        }
+
         const char *shapeNames[] = {"Box", "Sphere", "Cylinder"};
 
         void editBlock(Block &block)
@@ -323,6 +342,7 @@ namespace oops
                                             : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
         ImGui::Checkbox("Show boundaries", &simulation.showBoundaries);
+        drawCustomMatSection(simulation.material, state.view == int(View::Path));
         if (state.view == 3)
             ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
 
