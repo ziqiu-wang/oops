@@ -5,7 +5,15 @@
 namespace oops
 {
 
+    enum class SceneTab { Granular, Fluid, Interaction };
     enum class FluidPreset { DamBreak, Pool, InputFile };
+
+    struct FluidSceneControls
+    {
+        Settings settings;
+        int particleCount = 0;
+        std::string error;
+    };
 
     struct MeshItem
     {
@@ -31,6 +39,7 @@ namespace oops
         bool advancedStats = false;
         float physicsMs = 0.f, renderMs = 0.f, presentMs = 0.f;
         float accelMs = 0.f, queryMs = 0.f, responseMs = 0.f, integrateMs = 0.f;
+        float couplingMs = 0.f;
         int stepsThisFrame = 0;
         float frameHistory[120] = {};
         int historyIndex = 0;
@@ -43,7 +52,9 @@ namespace oops
         bool paused = false;
         bool stepOnce = false;
         bool stepSubstep = false;
-        Settings pending;
+        SceneTab tab = SceneTab::Granular;
+        bool selectInitialTab = true;
+        Settings granular;
         int view = 0, samples = 4;
         Diagnostics diagnostics;
         bool resetRequested = false;
@@ -59,10 +70,11 @@ namespace oops
         std::string sceneStatus;
 
         FluidPreset fluidPreset = FluidPreset::DamBreak;
-        int fluidParticleCount = 0;
         int fluidInputCount = 0;
-        float fluidBoxWidth = 1.f;
-        std::string fluidSceneError;
+        FluidSceneControls fluid, interaction;
+        int gravelCount = 16;
+        float gravelRadius = 0.f;
+        bool lockGravel = false;
 
         std::vector<MeshItem> meshes;
         int selectedMesh = -1;

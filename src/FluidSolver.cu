@@ -1,4 +1,5 @@
 #include "FluidSolver.h"
+#include "FluidGrains.h"
 #include "OptixBackend.h"
 #include <algorithm>
 #include <chrono>
@@ -282,12 +283,20 @@ void FluidSolver::refreshNeighbors(Particle* particles, OptixBackend& backend, b
 }
 
 void FluidSolver::step(Particle* particles, const Settings& settings, OptixBackend& backend,
-                       bool rebuild, bool profile, Timings& timings) {
+                       bool rebuild, bool profile, Timings& timings, FluidGrains* grains) {
     int blocks = (count_ + blockSize - 1) / blockSize;
     float dt = settings.fluid.dt;
     auto start = Clock::now();
     predict<<<blocks, blockSize>>>(particles, velocityOrigins_.data(), count_, settings.gravity, dt, walls_);
     timings.integrate += elapsed(start, profile);
+
+    auto projectGrains = [&](bool swept) {
+        if (!grains) return;
+        auto started = Clock::now();
+        grains->project(particles, velocityOrigins_.data(), walls_, swept);
+        timings.coupling += elapsed(started, profile);
+    };
+    projectGrains(true);
 
     auto ensureNeighbors = [&] {
         auto start = Clock::now();
@@ -305,6 +314,7 @@ void FluidSolver::step(Particle* particles, const Settings& settings, OptixBacke
                                                   lambda_.data(), corrections_.data());
         applyCorrections<<<blocks, blockSize>>>(particles, velocityOrigins_.data(), corrections_.data(), count_, walls_);
         timings.response += elapsed(start, profile);
+        projectGrains(false);
     }
     Neighbors neighbors = ensureNeighbors();
     start = Clock::now();
@@ -313,6 +323,11 @@ void FluidSolver::step(Particle* particles, const Settings& settings, OptixBacke
                                     settings.fluid.smoothing, settings.fluid.wallSmoothing, samples_.data());
     cudaCheck(cudaGetLastError());
     timings.integrate += elapsed(start, profile);
+    if (grains) {
+        start = Clock::now();
+        grains->exchangeMomentum(particles, walls_);
+        timings.coupling += elapsed(start, profile);
+    }
 }
 
 void FluidSolver::diagnostics(Diagnostics& result) const {

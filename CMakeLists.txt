@@ -59,7 +59,8 @@ embed_ptx(OUTPUT_TARGET mochi_ptx
     PTX_LINK_LIBRARIES owl::owl
     SOURCES src/OptixPrograms.cu)
 
-add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/FluidSolver.cu src/Simulation.cpp src/Render.cpp src/MeshCollider.cu)
+add_library(oops_gpu src/OptixBackend.cpp src/Granular.cu src/ContactHistory.cu src/FluidSolver.cu
+    src/FluidGrains.cu src/Simulation.cpp src/Render.cpp src/MeshCollider.cu)
 target_link_libraries(oops_gpu PUBLIC oops_common owl::owl CUDA::cudart PRIVATE mochi_ptx stb_image)
 
 add_library(oops_window src/Window.cpp)

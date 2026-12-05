@@ -1,7 +1,9 @@
 #include "Simulation.h"
 #include "Granular.h"
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 
@@ -74,6 +76,7 @@ namespace oops
         meshList_ = worldMeshes;
         backend_->setMeshes(meshList_, colors);
         refreshMeshes();
+        if (gravel_) gravel_->setMeshes(worldMeshes, colors);
     }
 
     void Simulation::refreshMeshes()
@@ -85,12 +88,55 @@ namespace oops
         forcesReady_ = false;
     }
 
+    void Simulation::setGravel(const std::vector<Particle>& grains, bool locked)
+    {
+        if (grains.empty()) {
+            if (gravel_) backend_->setRenderParticles(nullptr, 0);
+            gravel_.reset();
+            return;
+        }
+        if (!fluid_ || !(settings.dt > 0.f && std::isfinite(settings.dt)))
+            throw std::runtime_error("Gravel coupling requires fluid physics and a positive grain timestep.");
+        Settings granular = settings;
+        granular.physics = Physics::History;
+        gravelSubsteps_ = std::max(1, int(std::ceil(double(settings.fluid.dt) / settings.dt - 1.e-5)));
+        granular.dt = settings.fluid.dt / gravelSubsteps_;
+        auto next = std::make_unique<Simulation>(grains, granular);
+        backend_->setRenderParticles(nullptr, 0);
+        gravel_ = std::move(next);
+        gravelLocked_ = locked;
+        if (!meshList_.empty()) gravel_->setMeshes(meshList_, {});
+        backend_->setRenderParticles(gravel_->particles_.data(), int(grains.size()));
+    }
+
+    std::vector<Particle> Simulation::gravelParticles() const
+    {
+        return gravel_ ? gravel_->particles() : std::vector<Particle>{};
+    }
+
     void Simulation::step(int rebuildEvery)
     {
         if (fluid_) {
             ++steps;
+            if (gravel_) {
+                gravel_->profile = profile;
+                auto start = Clock::now();
+                coupling_.begin(gravel_->particles_.data(), int(gravel_->particleCount()),
+                                int(particleCount()), gravelLocked_);
+                syncIf(profile);
+                timings.coupling += elapsed(start);
+                if (!gravelLocked_) {
+                    Timings before = gravel_->timings;
+                    for (int substep = 0; substep < gravelSubsteps_; ++substep) gravel_->step(rebuildEvery);
+                    timings.integrate += gravel_->timings.integrate - before.integrate;
+                    timings.accel += gravel_->timings.accel - before.accel;
+                    timings.query += gravel_->timings.query - before.query;
+                    timings.response += gravel_->timings.response - before.response;
+                }
+            }
             fluid_->step(particles_.data(), settings, *backend_, rebuildEvery > 0 && steps % rebuildEvery == 0,
-                         profile, timings);
+                         profile, timings, gravel_ ? &coupling_ : nullptr);
+            if (gravel_ && !gravelLocked_) gravel_->forcesReady_ = false;
             fluidRenderDirty_ = true;
             return;
         }
@@ -166,6 +212,7 @@ namespace oops
     {
         if (particles.size() != particles_.size())
             throw std::runtime_error("upload() keeps particle IDs and count fixed.");
+        setGravel({}, false);
         if (settings.physics == Physics::Fluid)
             fluid_ = std::make_unique<FluidSolver>(particles, settings, *backend_);
         else {

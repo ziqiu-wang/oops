@@ -100,6 +100,7 @@ struct Timings {
     double query = 0;
     double response = 0;
     double bvh = 0;
+    double coupling = 0;
 };
 
 inline bool operator<(Contact x, Contact y) {

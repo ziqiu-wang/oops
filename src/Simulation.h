@@ -4,6 +4,7 @@
 #include "OrbitCamera.h"
 #include "ContactHistory.h"
 #include "FluidSolver.h"
+#include "FluidGrains.h"
 #include "GpuTimer.h"
 #include "bvhOptimizer.h"
 #include "MeshCollider.h"
@@ -19,6 +20,10 @@ public:
     void step(int rebuildEvery = 0); // 0 = refit only, N = rebuild every N steps, -1 = adaptive granular BVH
     void upload(const std::vector<Particle>& particles); // Same count; resets dynamics.
     void resize(const std::vector<Particle>& particles); // any count, resets dynamics
+    void setGravel(const std::vector<Particle>& grains, bool locked);
+    bool hasGravel() const { return gravel_ != nullptr; }
+    int gravelSubsteps() const { return hasGravel() && !gravelLocked_ ? gravelSubsteps_ : 0; }
+    std::vector<Particle> gravelParticles() const;
     size_t particleCount() const { return particles_.size(); }
     std::vector<Particle> particles() const { return particles_.download(); }
     std::vector<Vec3> forces() const { return forces_.download(); }
@@ -56,6 +61,10 @@ private:
     bool forcesReady_ = false;
     bool fluidRenderDirty_ = false;
     std::unique_ptr<FluidSolver> fluid_;
+    std::unique_ptr<Simulation> gravel_;
+    FluidGrains coupling_;
+    bool gravelLocked_ = false;
+    int gravelSubsteps_ = 0;
     void granularForces(bool advance);
     void prepareRender();
     void updateAccel(int rebuildEvery);

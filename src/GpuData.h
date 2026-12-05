@@ -6,7 +6,11 @@
 
 namespace oops {
 
-struct GeometryData { Particle* particles; float neighborRadius; };
+struct GeometryData {
+    Particle* particles;
+    float neighborRadius;
+    bool gravel;
+};
 
 struct MeshGeomData { Vec3* vertices; Triangle* triangles; Vec3 color; };
 
@@ -47,6 +51,7 @@ struct LaunchData {
     const unsigned* contactFlags = nullptr;
     RenderBoundaries boundaries;
     Material material;
+    bool mixedScene = false;
 };
 
 } // namespace oops

@@ -122,6 +122,148 @@ namespace oops
             ImGui::PopItemWidth();
         }
 
+        void drawWalls(Settings& settings)
+        {
+            int walls = settings.walls == 63 ? 0 : settings.walls == 4 ? 1 : 2;
+            ImGui::Combo("Walls", &walls, "Box\0Floor only\0None\0");
+            settings.walls = walls == 0 ? 63 : walls == 1 ? 4 : 0;
+        }
+
+        void drawFluidSettings(FluidSceneControls& scene, int inputCount, float uiScale)
+        {
+            FluidSettings& fluid = scene.settings.fluid;
+            ImGui::PushItemWidth(145.f * uiScale);
+            if (inputCount)
+                ImGui::Text("%d particles in input file", inputCount);
+            else {
+                ImGui::InputInt("Fluid particles", &scene.particleCount, 0);
+                ImGui::InputFloat("Spacing (0 = auto)", &fluid.spacing, 0.f, 0.f, "%.6g");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Initial center-to-center spacing in meters. Zero uses the preset's automatic spacing.");
+            }
+            ImGui::InputFloat("Box width (m)", &scene.settings.boxWidth, 0.f, 0.f, "%.6g");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("A nonpositive width disables walls.");
+            ImGui::InputFloat("Rest density (kg/m^3)", &fluid.restDensity, 0.f, 0.f, "%.6g");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Target density. Generated scenes set particle mass from density and spacing.");
+            ImGui::SliderFloat("Fluid timestep (s)", &fluid.dt, 0.0001f, 0.02f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderInt("Density iterations", &fluid.iterations, 1, 12, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Fluid smoothing", &fluid.smoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Wall smoothing", &fluid.wallSmoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slows fluid motion along nearby walls.");
+            ImGui::SliderFloat("Neighbor skin", &fluid.neighborSkin, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Extra search radius as a fraction of the support radius. Zero refreshes every pass.");
+            ImGui::PopItemWidth();
+        }
+
+        void drawGranularSettings(Settings& settings, bool mixed, float uiScale)
+        {
+            ImGui::PushItemWidth(145.f * uiScale);
+            ImGui::SliderFloat(mixed ? "Max gravel timestep (s)" : "Timestep (s)", &settings.dt,
+                               0.000001f, 0.001f, "%.6f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", mixed ? "Upper bound on each gravel substep."
+                                             : "Apply scene estimates a timestep for the generated grains.");
+            if (mixed)
+                ImGui::InputFloat("Grain stiffness (N/m)", &settings.stiffness, 0.f, 0.f, "%.6g");
+            ImGui::SliderFloat("Restitution", &settings.restitution, 0.f, 1.f);
+            if (mixed || hasGranularContacts(settings.physics)) {
+                ImGui::BeginDisabled(settings.physics == Physics::Normal);
+                ImGui::SliderFloat("Particle friction", &settings.friction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                bool inherit = settings.wallFriction < 0.f;
+                if (ImGui::Checkbox("Match particle friction at walls", &inherit))
+                    settings.wallFriction = inherit ? -1.f : settings.friction;
+                if (!inherit)
+                    ImGui::SliderFloat("Wall friction", &settings.wallFriction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderFloat("k_t / k_n", &settings.tangentialStiffness, 0.05f, 1.f);
+                ImGui::SliderFloat("Tangential damping", &settings.tangentialDamping, 0.f, 3.f);
+                ImGui::EndDisabled();
+                ImGui::SeparatorText("Rolling resistance");
+                ImGui::Checkbox("Enable rolling resistance", &settings.rollingResistance);
+                ImGui::BeginDisabled(!settings.rollingResistance);
+                ImGui::SliderFloat("Rolling coefficient", &settings.rollingFriction, 0.f, 1.f,
+                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Torque limit: coefficient x normal load x effective radius.");
+                ImGui::SliderFloat("k_r / k_n", &settings.rollingStiffness, 0.001f, 1.f,
+                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rolling spring stiffness relative to normal stiffness.");
+                ImGui::SliderFloat("Rolling damping", &settings.rollingDamping, 0.f, 2.f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Damping ratio of the relative angular mode.");
+                ImGui::EndDisabled();
+            }
+            ImGui::PopItemWidth();
+        }
+
+        void drawSceneTabs(const Simulation& simulation, PanelState& state, float uiScale)
+        {
+            if (!ImGui::BeginTabBar("Scene modes", ImGuiTabBarFlags_FittingPolicyScroll))
+                return;
+            const SceneTab initial = state.tab;
+            auto flags = [&](SceneTab tab) {
+                return state.selectInitialTab && tab == initial ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+            };
+            if (ImGui::BeginTabItem("Granular", nullptr, flags(SceneTab::Granular))) {
+                state.tab = SceneTab::Granular;
+                ImGui::SeparatorText("Material (apply with Reset)");
+                int physics = int(state.granular.physics);
+                ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0");
+                state.granular.physics = Physics(physics);
+                if (simulation.settings.physics != state.granular.physics ||
+                    simulation.settings.dt != state.granular.dt ||
+                    (hasGranularContacts(state.granular.physics) &&
+                     simulation.settings.rollingResistance != state.granular.rollingResistance))
+                    ImGui::TextDisabled("Reset to apply physics settings.");
+                drawWalls(state.granular);
+                drawGranularSettings(state.granular, false, uiScale);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("PBF Fluid", nullptr, flags(SceneTab::Fluid))) {
+                state.tab = SceneTab::Fluid;
+                auto& scene = state.fluid;
+                int preset = int(state.fluidPreset);
+                if (ImGui::Combo("Preset", &preset, state.fluidInputCount
+                                ? "Dam break\0Pool\0Input file\0" : "Dam break\0Pool\0"))
+                    state.fluidPreset = FluidPreset(preset);
+                drawWalls(scene.settings);
+                drawFluidSettings(scene, state.fluidPreset == FluidPreset::InputFile ? state.fluidInputCount : 0, uiScale);
+                if (ImGui::Button("Apply fluid scene")) state.resetRequested = true;
+                if (!scene.error.empty()) ImGui::TextWrapped("%s", scene.error.c_str());
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Granular + Fluid", nullptr, flags(SceneTab::Interaction))) {
+                state.tab = SceneTab::Interaction;
+                auto& scene = state.interaction;
+                if (ImGui::Button("Apply interaction scene")) state.resetRequested = true;
+                if (!scene.error.empty()) ImGui::TextWrapped("%s", scene.error.c_str());
+                if (simulation.hasGravel()) {
+                    int substeps = simulation.gravelSubsteps();
+                    if (substeps)
+                        ImGui::Text("Active gravel: %d substeps at %.3f ms", substeps,
+                                    1000.f * simulation.settings.fluid.dt / substeps);
+                    else
+                        ImGui::TextUnformatted("Active gravel: locked");
+                }
+                drawWalls(scene.settings);
+                if (ImGui::CollapsingHeader("Fluid (PBF)", ImGuiTreeNodeFlags_DefaultOpen))
+                    drawFluidSettings(scene, 0, uiScale);
+                if (ImGui::CollapsingHeader("Gravel (history friction)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    ImGui::PushItemWidth(145.f * uiScale);
+                    ImGui::SliderInt("Grains", &state.gravelCount, 1, 256, "%d", ImGuiSliderFlags_AlwaysClamp);
+                    ImGui::InputFloat("Grain radius (0 = auto)", &state.gravelRadius, 0.f, 0.f, "%.6g");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Radius in meters. Zero uses the preset's automatic size.");
+                    ImGui::Checkbox("Lock gravel", &state.lockGravel);
+                    ImGui::PopItemWidth();
+                    drawGranularSettings(scene.settings, true, uiScale);
+                }
+                ImGui::EndTabItem();
+            }
+            state.selectInitialTab = false;
+            ImGui::EndTabBar();
+        }
+
         void drawMeshSection(PanelState &state, float uiScale)
         {
             ImGui::SeparatorText("Meshes");
@@ -143,8 +285,6 @@ namespace oops
             }
             if (!state.meshError.empty())
                 ImGui::TextWrapped("%s", state.meshError.c_str());
-            // if (state.pending.physics == Physics::Fluid)s
-            //     ImGui::TextDisabled("Water passes through meshes for now.");
 
             for (int i = 0; i < int(state.meshes.size()); ++i)
             {
@@ -259,83 +399,7 @@ namespace oops
             ImGui::SetTooltip("Fluid updates the BVH when its neighbor lists need refreshing.");
         ImGui::EndDisabled();
 
-        ImGui::SeparatorText("Material (apply with Reset)");
-        int physics = int(state.pending.physics);
-        ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0PBF fluid\0");
-        state.pending.physics = Physics(physics);
-        if (state.pending.physics != simulation.settings.physics ||
-            (hasGranularContacts(state.pending.physics) &&
-             state.pending.rollingResistance != simulation.settings.rollingResistance))
-            ImGui::TextColored(ImVec4(1.f, 0.8f, 0.3f, 1.f), "Physics changes pending");
-        int walls = state.pending.walls == 63 ? 0 : state.pending.walls == 4 ? 1 : 2;
-        ImGui::Combo("Walls", &walls, "Box\0Floor only\0None\0");
-        state.pending.walls = walls == 0 ? 63 : walls == 1 ? 4 : 0;
-        if (state.pending.physics == Physics::Fluid) {
-            ImGui::PushItemWidth(145.f * uiScale);
-            ImGui::SliderFloat("Timestep (s)", &state.pending.fluid.dt, 0.0001f, 0.02f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SliderInt("Density iterations", &state.pending.fluid.iterations, 1, 12, "%d", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SliderFloat("Fluid smoothing", &state.pending.fluid.smoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SliderFloat("Wall smoothing", &state.pending.fluid.wallSmoothing, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slows fluid motion along nearby walls.");
-            ImGui::SliderFloat("Neighbor skin", &state.pending.fluid.neighborSkin, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Extra search radius as a fraction of the support radius. Zero refreshes every pass.");
-            ImGui::PopItemWidth();
-
-            ImGui::SeparatorText("Fluid scene");
-            int preset = int(state.fluidPreset);
-            if (ImGui::Combo("Preset", &preset, state.fluidInputCount
-                            ? "Dam break\0Pool\0Input file\0" : "Dam break\0Pool\0"))
-                state.fluidPreset = FluidPreset(preset);
-            ImGui::PushItemWidth(145.f * uiScale);
-            if (state.fluidPreset == FluidPreset::InputFile)
-                ImGui::Text("%d particles in input file", state.fluidInputCount);
-            else {
-                ImGui::InputInt("Particles", &state.fluidParticleCount, 0);
-                ImGui::InputFloat("Spacing (0 = auto)", &state.pending.fluid.spacing, 0.f, 0.f, "%.6g");
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Initial center-to-center spacing in meters. Zero uses the preset's automatic spacing.");
-            }
-            ImGui::InputFloat("Box width (m)", &state.fluidBoxWidth, 0.f, 0.f, "%.6g");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Width of the fluid container. A nonpositive width disables walls.");
-            ImGui::InputFloat("Rest density (kg/m^3)", &state.pending.fluid.restDensity, 0.f, 0.f, "%.6g");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Target density. Generated scenes set particle mass from density and spacing.");
-            ImGui::PopItemWidth();
-            if (ImGui::Button("Apply fluid scene"))
-                state.resetRequested = true;
-            if (!state.fluidSceneError.empty())
-                ImGui::TextWrapped("%s", state.fluidSceneError.c_str());
-        } else {
-            ImGui::SliderFloat("Restitution", &state.pending.restitution, 0.f, 1.f);
-            if (hasGranularContacts(state.pending.physics)) {
-                ImGui::BeginDisabled(state.pending.physics == Physics::Normal);
-                ImGui::PushItemWidth(145.f * uiScale);
-                ImGui::SliderFloat("Particle friction", &state.pending.friction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                bool inherit = state.pending.wallFriction < 0.f;
-                if (ImGui::Checkbox("Match particle friction at walls", &inherit))
-                    state.pending.wallFriction = inherit ? -1.f : state.pending.friction;
-                if (!inherit) ImGui::SliderFloat("Wall friction", &state.pending.wallFriction, 0.f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                ImGui::SliderFloat("k_t / k_n", &state.pending.tangentialStiffness, 0.05f, 1.f);
-                ImGui::SliderFloat("Tangential damping", &state.pending.tangentialDamping, 0.f, 3.f);
-                ImGui::EndDisabled();
-                ImGui::SeparatorText("Rolling resistance (apply with Reset)");
-                ImGui::Checkbox("Enable rolling resistance", &state.pending.rollingResistance);
-                ImGui::BeginDisabled(!state.pending.rollingResistance);
-                ImGui::SliderFloat("Rolling coefficient", &state.pending.rollingFriction, 0.f, 1.f,
-                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Torque limit: coefficient x normal load x effective radius.");
-                ImGui::SliderFloat("k_r / k_n", &state.pending.rollingStiffness, 0.001f, 1.f,
-                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rolling spring stiffness relative to normal stiffness.");
-                ImGui::SliderFloat("Rolling damping", &state.pending.rollingDamping, 0.f, 2.f,
-                                   "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Damping ratio for rolling motion, independent of restitution.");
-                ImGui::EndDisabled();
-                ImGui::PopItemWidth();
-            }
-        }
+        drawSceneTabs(simulation, state, uiScale);
         ImGui::SeparatorText("Rendering");
         if (fluid && state.view == 3) state.view = int(View::Preview);
         ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
@@ -355,9 +419,8 @@ namespace oops
             ImGui::TextColored(ImVec4(1.f, 0.3f, 0.3f, 1.f), "REC  %d frames", state.recordedFrames);
         }
 
-        if (state.pending.physics != Physics::Fluid)
+        if (state.tab == SceneTab::Granular)
             drawSceneSection(state, uiScale);
-
         drawMeshSection(state, uiScale);
 
         // stat buttons
@@ -367,6 +430,8 @@ namespace oops
         {
             ImGui::Indent();
             ImGui::Text("Physics: %.2f ms", state.physicsMs);
+            if (simulation.hasGravel() && state.profilePhases)
+                ImGui::Text("Water-gravel coupling: %.3f ms/step", state.couplingMs);
             ImGui::Text("Render:  %.2f ms", state.renderMs);
             ImGui::Text("UI+present: %.2f ms", state.presentMs);
             // ImGui::Text("Steps this frame: %d", state.stepsThisFrame);

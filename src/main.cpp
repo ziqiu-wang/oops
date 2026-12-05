@@ -24,7 +24,8 @@ namespace
         std::cout << "Mochi sphere simulation (CUDA + OptiX)\n"
                      "  --live [--display-every N]  Open the viewer (50 granular or 4 fluid steps per frame by default)\n"
                      "  --input FILE                x y z radius mass [vx vy vz]\n"
-                     "  --particles N --scene mixed|uniform|clustered|column|dam-break|pool --seed N\n"
+                     "  --particles N --scene mixed|uniform|clustered|column|dam-break|pool|dam-break-gravel --seed N\n"
+                     "  --grains N --lock-gravel   Grain count (default 16) and fixed-gravel replay for dam-break-gravel\n"
                      "  --save-input FILE           Export the generated/input scene\n"
                      "  --steps N --warmup N        Defaults: 1000 steps, no warmup\n"
                      "  --response contacts|fused   Default: contacts\n"
@@ -84,6 +85,9 @@ int main(int argc, char **argv)
         std::string stateDir = "build/states";
         std::string metrics;
         View view = View::Path;
+        bool customView = false;
+        bool lockGravel = false;
+        int gravelCount = 16;
         int samples = 4, liveFrames = 0;
         bool profile = false, adaptiveBvh = false;
         // for live output
@@ -114,6 +118,10 @@ int main(int argc, char **argv)
                 count = std::stoi(value());
             else if (option == "--scene")
                 scene = value();
+            else if (option == "--grains")
+                gravelCount = std::stoi(value());
+            else if (option == "--lock-gravel")
+                lockGravel = true;
             else if (option == "--seed")
                 seed = std::stoul(value());
             else if (option == "--steps")
@@ -176,6 +184,7 @@ int main(int argc, char **argv)
                 else throw std::runtime_error("Walls must be box, floor, or none.");
             }
             else if (option == "--view") {
+                customView = true;
                 auto mode = value();
                 if (mode == "path") view = View::Path;
                 else if (mode == "preview") view = View::Preview;
@@ -221,6 +230,15 @@ int main(int argc, char **argv)
                 throw std::runtime_error("Unknown option: " + option);
         }
         bool startsFluid = settings.physics == Physics::Fluid;
+        bool startsMixed = scene == "dam-break-gravel";
+        if (startsMixed) {
+            if (!startsFluid || !input.empty())
+                throw std::runtime_error("The dam-break-gravel preset requires generated fluid (--physics fluid).");
+            if (gravelCount < 1 || gravelCount > 256)
+                throw std::runtime_error("Choose between 1 and 256 grains for dam-break-gravel.");
+            settings.fluid.dt = 0.002f;
+            if (!customView) view = View::Preview;
+        }
         if (customTimestep) {
             if (startsFluid) settings.fluid.dt = timestep;
             else settings.dt = timestep;
@@ -240,16 +258,16 @@ int main(int argc, char **argv)
         if (!(settings.rollingFriction >= 0.f) || !(settings.rollingStiffness > 0.f)
             || !(settings.rollingDamping >= 0.f))
             throw std::runtime_error("Rolling coefficient/damping must be nonnegative and k_r/k_n positive.");
-        if (settings.rollingResistance && !hasGranularContacts(settings.physics))
-            throw std::runtime_error("Rolling resistance requires --physics normal, nohistory, or history.");
+        if (settings.rollingResistance && !hasGranularContacts(settings.physics) && !startsMixed)
+            throw std::runtime_error("Rolling resistance requires granular physics or dam-break-gravel.");
         if (scene.empty()) scene = startsFluid ? "dam-break" : "mixed";
-        bool fluidScene = scene == "dam-break" || scene == "pool";
+        bool fluidScene = scene == "dam-break" || scene == "pool" || startsMixed;
         if (!fluidScene && scene != "mixed" && scene != "uniform" && scene != "clustered" && scene != "column")
             throw std::runtime_error("Unknown scene: " + scene);
         if (fluidScene && !startsFluid)
             throw std::runtime_error("The dam-break and pool scenes require --physics fluid.");
         if (startsFluid && input.empty() && !fluidScene)
-            throw std::runtime_error("Generated fluid scenes are dam-break or pool.");
+            throw std::runtime_error("Generated fluid scenes are dam-break, pool, and dam-break-gravel.");
         if (startsFluid && adaptiveBvh)
             throw std::runtime_error("--adaptive-bvh is for granular physics. Fluid uses its neighbor cache to schedule BVH updates.");
 
@@ -264,6 +282,8 @@ int main(int argc, char **argv)
         if (morton)
             mortonSort(initial);
         Simulation simulation(initial, settings, response);
+        if (startsMixed)
+            simulation.setGravel(makeDamBreakGravel(initial, gravelCount, settings), lockGravel);
         simulation.view = view;
         simulation.profile = profile;
         double measuredWall = 0.;
@@ -313,8 +333,9 @@ int main(int argc, char **argv)
                 if (stateEvery && stepCount % stateEvery == 0)
                 {
                     std::filesystem::create_directories(stateDir);
-                    saveScene(stateDir + "/state_" + std::to_string(stepCount) + ".txt",
-                              simulation.particles());
+                    auto path = stateDir + "/state_" + std::to_string(stepCount);
+                    saveScene(path + ".txt", simulation.particles());
+                    if (simulation.hasGravel()) saveScene(path + ".gravel.txt", simulation.gravelParticles());
                 }
                 if (renderEvery && stepCount % renderEvery == 0)
                 {
@@ -331,9 +352,19 @@ int main(int argc, char **argv)
                 PanelState panel;
                 panel.displayEvery = displayEvery ? displayEvery : (startsFluid ? 4 : 50);
                 panel.adaptiveBvh = adaptiveBvh;
-                panel.fluidBoxWidth = settings.boxWidth;
+                panel.tab = startsMixed ? SceneTab::Interaction : startsFluid ? SceneTab::Fluid : SceneTab::Granular;
+                panel.granular = settings;
+                if (startsFluid) panel.granular.physics = Physics::Mochi;
+                panel.fluid.settings = settings;
+                panel.fluid.settings.physics = Physics::Fluid;
+                panel.fluid.settings.rollingResistance = false;
+                if (startsMixed) panel.fluid.settings.fluid.dt = FluidSettings{}.dt;
+                panel.interaction.settings = settings;
+                panel.interaction.settings.physics = Physics::Fluid;
+                if (!startsMixed) panel.interaction.settings.fluid.dt = 0.002f;
                 std::vector<Particle> granularInitial, fluidInput;
-                panel.fluidParticleCount = startsFluid ? int(initial.size()) : defaultParticleCount;
+                panel.fluid.particleCount = startsFluid ? int(initial.size()) : defaultParticleCount;
+                panel.interaction.particleCount = panel.fluid.particleCount;
                 if (!startsFluid)
                     granularInitial = std::move(initial);
                 else if (!input.empty()) {
@@ -342,7 +373,8 @@ int main(int argc, char **argv)
                     panel.fluidPreset = FluidPreset::InputFile;
                 } else if (scene == "pool")
                     panel.fluidPreset = FluidPreset::Pool;
-                panel.pending = settings;
+                panel.gravelCount = gravelCount;
+                panel.lockGravel = lockGravel;
                 panel.view = int(view);
                 panel.samples = samples;
                 panel.profilePhases = profile;
@@ -356,7 +388,7 @@ int main(int argc, char **argv)
                                             && simulation.settings.physics != Physics::Fluid;
                     const bool boxResized = next.boxWidth != simulation.settings.boxWidth;
                     simulation.settings = next;
-                    if (!hasGranularContacts(next.physics))
+                    if (next.physics == Physics::Mochi)
                         simulation.settings.rollingResistance = false;
                     simulation.response = next.physics == Physics::Mochi ? response : Response::Contacts;
                     simulation.resize(particles);
@@ -364,39 +396,57 @@ int main(int argc, char **argv)
                     if (boxResized) orbit = simulation.defaultCamera();
                     stepCount = 0;
                     panel.diagnostics = {};
+                    panel.couplingMs = 0.f;
+                    if (next.physics != Physics::Fluid) {
+                        char status[96];
+                        std::snprintf(status, sizeof(status), "%d grains, dt = %.6g s", int(particles.size()), next.dt);
+                        panel.sceneStatus = status;
+                    }
                 };
-                auto restartFluid = [&] {
-                    Settings next = panel.pending;
-                    next.boxWidth = panel.fluidBoxWidth;
-                    panel.fluidSceneError.clear();
+                auto restartFluid = [&](FluidSceneControls& controls, bool mixed) {
+                    Settings next = controls.settings;
+                    controls.error.clear();
                     if (!std::isfinite(next.boxWidth)) {
-                        panel.fluidSceneError = "Enter a finite box width.";
+                        controls.error = "Enter a finite box width.";
                         return;
                     }
                     if (!(next.fluid.restDensity > 0.f && std::isfinite(next.fluid.restDensity))) {
-                        panel.fluidSceneError = "Enter a positive rest density.";
+                        controls.error = "Enter a positive rest density.";
                         return;
                     }
-                    const bool loaded = panel.fluidPreset == FluidPreset::InputFile;
-                    if (!loaded && panel.fluidParticleCount < 1) {
-                        panel.fluidSceneError = "Enter a positive particle count.";
+                    if (mixed && !(next.stiffness > 0.f && std::isfinite(next.stiffness))) {
+                        controls.error = "Enter a positive grain stiffness.";
+                        return;
+                    }
+                    const bool loaded = !mixed && panel.fluidPreset == FluidPreset::InputFile;
+                    const bool pool = !mixed && panel.fluidPreset == FluidPreset::Pool;
+                    if (!loaded && controls.particleCount < 1) {
+                        controls.error = "Enter a positive particle count.";
                         return;
                     }
 
                     std::vector<Particle> generated;
+                    std::vector<Particle> grains;
                     const auto& particles = loaded ? fluidInput : generated;
                     try {
                         if (loaded)
                             next.fluid.spacing = settings.fluid.spacing;
                         else
-                            generated = makeFluidScene(panel.fluidParticleCount, panel.fluidPreset == FluidPreset::Pool, next);
+                            generated = makeFluidScene(controls.particleCount, pool, next);
                         makeFluidKernel(particles.front(), next);
+                        if (mixed)
+                            grains = makeDamBreakGravel(particles, panel.gravelCount, next, panel.gravelRadius);
                     } catch (const std::runtime_error& error) {
-                        panel.fluidSceneError = error.what();
+                        controls.error = error.what();
                         return;
                     }
                     if (morton && !loaded) mortonSort(generated);
                     restart(particles, next);
+                    if (!grains.empty()) {
+                        simulation.setGravel(grains, panel.lockGravel);
+                        panel.view = int(View::Preview);
+                        simulation.view = View::Preview;
+                    }
                 };
                 // -----
                 while (!window.shouldClose())
@@ -408,14 +458,16 @@ int main(int argc, char **argv)
                     if (panel.resetRequested)
                     {
                         panel.resetRequested = false;
-                        if (panel.pending.physics == Physics::Fluid) {
-                            restartFluid();
+                        if (panel.tab == SceneTab::Interaction) {
+                            restartFluid(panel.interaction, true);
+                        } else if (panel.tab == SceneTab::Fluid) {
+                            restartFluid(panel.fluid, false);
                         } else {
                             if (granularInitial.empty()) {
                                 granularInitial = makeScene(defaultParticleCount, "mixed", seed);
                                 if (morton) mortonSort(granularInitial);
                             }
-                            restart(granularInitial, panel.pending);
+                            restart(granularInitial, panel.granular);
                         }
                     }
                     if (panel.applySceneRequested)
@@ -429,15 +481,11 @@ int main(int argc, char **argv)
                         else
                         {
                             granularInitial = std::move(generated);
-                            panel.pending.boxWidth = panel.scene.boxWidth;
-                            panel.pending.stiffness = panel.scene.stiffness;
-                            panel.pending.dt = std::min(0.0004f, stableDt(granularInitial, panel.scene.stiffness));
-                            restart(granularInitial, panel.pending);
+                            panel.granular.boxWidth = panel.scene.boxWidth;
+                            panel.granular.stiffness = panel.scene.stiffness;
+                            panel.granular.dt = std::min(0.0004f, stableDt(granularInitial, panel.scene.stiffness));
+                            restart(granularInitial, panel.granular);
                             orbit = simulation.defaultCamera();
-                            char status[96];
-                            std::snprintf(status, sizeof(status), "%d grains, dt = %.1e s",
-                                          int(granularInitial.size()), simulation.settings.dt);
-                            panel.sceneStatus = status;
                         }
                     }
                     if (panel.meshesChanged)
@@ -524,6 +572,7 @@ int main(int argc, char **argv)
                             smooth(panel.queryMs, float(now.query - before.query) / n);
                             smooth(panel.responseMs, float(now.response - before.response) / n);
                             smooth(panel.integrateMs, float(now.integrate - before.integrate) / n);
+                            smooth(panel.couplingMs, float(now.coupling - before.coupling) / n);
                         }
                     }
                     ++displayed;
@@ -551,6 +600,8 @@ int main(int argc, char **argv)
             std::cout << simulation.particleCount() << " particles, " << stepCount << " measured steps\n"
                       << "accel=" << t.accel << " query=" << t.query << " response=" << t.response
                       << " integrate=" << t.integrate << " wall=" << total << " ms\n";
+            if (simulation.hasGravel())
+                std::cout << "Water-gravel coupling: " << t.coupling << " ms\n";
             if (adaptiveBvh)
                 std::cout << "Adaptive BVH GPU time: " << t.bvh << " ms\n";
             if (!simulation.profile)
@@ -561,9 +612,13 @@ int main(int argc, char **argv)
                 std::ofstream csv(timingFile);
                 if (!csv)
                     throw std::runtime_error("Could not write timings: " + timingFile);
-                csv << "particles,steps,accel_ms,query_ms,response_ms,integrate_ms,wall_ms\n"
+                csv << "particles,steps,accel_ms,query_ms,response_ms,integrate_ms,wall_ms";
+                if (simulation.hasGravel()) csv << ",coupling_ms";
+                csv << '\n'
                     << simulation.particleCount() << ',' << stepCount << ',' << t.accel << ',' << t.query << ','
-                    << t.response << ',' << t.integrate << ',' << total << '\n';
+                    << t.response << ',' << t.integrate << ',' << total;
+                if (simulation.hasGravel()) csv << ',' << t.coupling;
+                csv << '\n';
             }
         }
         if (!snapshot.empty())
@@ -571,6 +626,7 @@ int main(int argc, char **argv)
             parentDirectory(snapshot);
             saveSnapshot(snapshot, simulation.particles(), simulation.forces(), simulation.contacts());
             simulation.saveGranularState(snapshot);
+            if (simulation.hasGravel()) saveScene(snapshot + ".gravel.txt", simulation.gravelParticles());
         }
         if (!image.empty())
         {

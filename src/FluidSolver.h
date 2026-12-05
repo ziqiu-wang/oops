@@ -6,6 +6,7 @@
 namespace oops {
 
 class OptixBackend;
+class FluidGrains;
 FluidKernel makeFluidKernel(const Particle& particle, const Settings& settings);
 
 struct FluidSample { float densityRatio; unsigned neighbors; };
@@ -15,7 +16,7 @@ class FluidSolver {
 public:
     FluidSolver(const std::vector<Particle>& initial, const Settings& settings, OptixBackend& backend);
     void step(Particle* particles, const Settings& settings, OptixBackend& backend,
-              bool rebuild, bool profile, Timings& timings);
+              bool rebuild, bool profile, Timings& timings, FluidGrains* grains = nullptr);
     void diagnostics(Diagnostics& result) const;
     bool validateNeighbors(Particle* particles, OptixBackend& backend);
 

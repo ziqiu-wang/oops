@@ -80,7 +80,7 @@ struct SurfaceHit {
 
 OPTIX_INTERSECT_PROGRAM(sphere)() {
     unsigned id = optixGetPrimitiveIndex();
-    const Particle& p = optixLaunchParams.particles[id];
+    const Particle& p = owl::getProgramData<GeometryData>().particles[id];
     Vec3 origin = optixGetObjectRayOrigin();
     Vec3 direction = optixGetObjectRayDirection();
     Vec3 offset = origin - p.position;
@@ -98,7 +98,8 @@ OPTIX_INTERSECT_PROGRAM(sphere)() {
 OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
     auto& hit = owl::getPRD<SurfaceHit>();
     unsigned id = optixGetPrimitiveIndex();
-    const Particle& p = optixLaunchParams.particles[id];
+    const auto& geometry = owl::getProgramData<GeometryData>();
+    const Particle& p = geometry.particles[id];
     Vec3 direction = optixGetWorldRayDirection();
     hit.t = optixGetRayTmax();
     hit.position = Vec3(optixGetWorldRayOrigin()) + hit.t * direction;
@@ -108,6 +109,10 @@ OPTIX_CLOSEST_HIT_PROGRAM(surface)() {
     const Material& m = optixLaunchParams.material;
     float shade = float((id * 2654435761u) >> 24) / 255.f;
     hit.albedo = m.baseColor * (1.f + m.tintStrength * 0.6f * (shade - 0.5f));
+    if (optixLaunchParams.mixedScene) {
+        Vec3 color = geometry.gravel ? Vec3(0.66f, 0.29f, 0.09f) : Vec3(0.04f, 0.40f, 0.72f);
+        hit.albedo = (0.8f + 0.4f * shade) * color;
+    }
     if (optixLaunchParams.view == View::Speed) {
         float speed = fminf(1.f, length(p.velocity) / 0.5f);
         hit.albedo = (1.f - speed) * Vec3(0.1f, 0.3f, 0.9f) + speed * Vec3(1.f, 0.2f, 0.05f);

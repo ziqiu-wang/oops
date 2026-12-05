@@ -12,8 +12,10 @@ struct OptixBackend::Impl {
     OWLContext context;
     OWLGroup geometryGroup, world;
     OWLGeom geometry;
-    OWLGeomType meshType;
+    OWLGeomType particleType, meshType;
     OWLGroup meshGroup = nullptr, renderWorld = nullptr;
+    OWLGeom gravel = nullptr;
+    OWLGroup gravelGroup = nullptr;
     std::vector<OWLGeom> meshGeoms;
     std::vector<OWLBuffer> meshBuffers;
     OWLRayGen query, image;
@@ -29,14 +31,14 @@ struct OptixBackend::Impl {
         OWLVarDecl geometryVars[] = {
             {"particles", OWL_RAW_POINTER, OWL_OFFSETOF(GeometryData, particles)},
             {"neighborRadius", OWL_FLOAT, OWL_OFFSETOF(GeometryData, neighborRadius)},
+            {"gravel", OWL_BOOL, OWL_OFFSETOF(GeometryData, gravel)},
             {nullptr}
         };
-        OWLGeomType type = owlGeomTypeCreate(context, OWL_GEOMETRY_USER,
-                                             sizeof(GeometryData), geometryVars, -1);
-        owlGeomTypeSetBoundsProg(type, module, "proxyBounds");
-        owlGeomTypeSetIntersectProg(type, 0, module, "collision");
-        owlGeomTypeSetIntersectProg(type, 1, module, "sphere");
-        owlGeomTypeSetClosestHit(type, 1, module, "surface");
+        particleType = owlGeomTypeCreate(context, OWL_GEOMETRY_USER, sizeof(GeometryData), geometryVars, -1);
+        owlGeomTypeSetBoundsProg(particleType, module, "proxyBounds");
+        owlGeomTypeSetIntersectProg(particleType, 0, module, "collision");
+        owlGeomTypeSetIntersectProg(particleType, 1, module, "sphere");
+        owlGeomTypeSetClosestHit(particleType, 1, module, "surface");
         OWLVarDecl meshVars[] = {
             {"vertices", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, vertices)},
             {"triangles", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, triangles)},
@@ -54,10 +56,11 @@ struct OptixBackend::Impl {
         params = owlParamsCreate(context, sizeof(LaunchData), paramsVars, -1);
         owlBuildPrograms(context);
 
-        geometry = owlGeomCreate(context, type);
+        geometry = owlGeomCreate(context, particleType);
         owlGeomSetPrimCount(geometry, count);
         owlGeomSetPointer(geometry, "particles", particles);
         owlGeomSet1f(geometry, "neighborRadius", 0.f);
+        owlGeomSet1b(geometry, "gravel", false);
         unsigned flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
         geometryGroup = owlUserGeomGroupCreate(context, 1, &geometry, flags);
         owlGroupBuildAccel(geometryGroup);
@@ -128,9 +131,43 @@ void OptixBackend::setMeshes(const std::vector<TriangleMesh>& meshes, const std:
     if (!m.meshGeoms.empty()) {
         m.meshGroup = owlTrianglesGeomGroupCreate(m.context, m.meshGeoms.size(), m.meshGeoms.data());
         owlGroupBuildAccel(m.meshGroup);
-        OWLGroup children[] = {m.geometryGroup, m.meshGroup};
-        m.renderWorld = owlInstanceGroupCreate(m.context, 2, children, nullptr, nullptr, OWL_MATRIX_FORMAT_OWL,
-                                               OPTIX_BUILD_FLAG_PREFER_FAST_TRACE);
+    }
+    rebuildRenderWorld();
+}
+
+void OptixBackend::setRenderParticles(Particle* particles, int count) {
+    auto& m = *impl_;
+    if (!m.gravelGroup && count == 0) return;
+    if (m.renderWorld) owlGroupRelease(m.renderWorld);
+    m.renderWorld = nullptr;
+    if (m.gravelGroup) {
+        owlGroupRelease(m.gravelGroup);
+        owlGeomRelease(m.gravel);
+        m.gravelGroup = nullptr;
+    }
+    if (count) {
+        m.gravel = owlGeomCreate(m.context, m.particleType);
+        owlGeomSetPrimCount(m.gravel, count);
+        owlGeomSetPointer(m.gravel, "particles", particles);
+        owlGeomSet1f(m.gravel, "neighborRadius", 0.f);
+        owlGeomSet1b(m.gravel, "gravel", true);
+        constexpr unsigned flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+        m.gravelGroup = owlUserGeomGroupCreate(m.context, 1, &m.gravel, flags);
+        owlGroupBuildAccel(m.gravelGroup);
+    }
+    launch_.mixedScene = count != 0;
+    rebuildRenderWorld();
+}
+
+void OptixBackend::rebuildRenderWorld() {
+    auto& m = *impl_;
+    OWLGroup children[3] = {m.geometryGroup};
+    int count = 1;
+    if (m.meshGroup) children[count++] = m.meshGroup;
+    if (m.gravelGroup) children[count++] = m.gravelGroup;
+    if (count > 1) {
+        m.renderWorld = owlInstanceGroupCreate(m.context, count, children, nullptr, nullptr,
+                                               OWL_MATRIX_FORMAT_OWL, OPTIX_BUILD_FLAG_PREFER_FAST_TRACE);
         owlGroupBuildAccel(m.renderWorld);
     }
     owlBuildSBT(m.context);
@@ -220,6 +257,7 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
     
     LaunchData data = launch_;
     if (impl_->renderWorld) {
+        if (impl_->gravelGroup) owlGroupRefitAccel(impl_->gravelGroup);
         owlGroupBuildAccel(impl_->renderWorld);
         data.world = owlGroupGetTraversable(impl_->renderWorld, 0);
     }

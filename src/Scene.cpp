@@ -86,6 +86,44 @@ std::vector<Particle> makeFluidScene(int count, bool pool, const Settings& setti
     return particles;
 }
 
+std::vector<Particle> makeDamBreakGravel(const std::vector<Particle>& fluid, int count, const Settings& settings,
+                                       float radius) {
+    if (count < 1) return {};
+    if (!(radius >= 0.f && std::isfinite(radius)))
+        throw std::runtime_error("Enter a nonnegative grain radius. Zero uses automatic sizing.");
+    float width = settings.boxWidth > 0.f ? settings.boxWidth : 1.f;
+    float spacing = settings.fluid.spacing > 0.f ? settings.fluid.spacing
+                                                 : std::cbrt(fluid.front().mass / settings.fluid.restDensity);
+    if (radius == 0.f) radius = std::min(0.035f * width, 1.2f * spacing);
+    float pitch = 2.02f * radius;
+    float front = 0.f;
+    for (const auto& particle : fluid) front = std::max(front, particle.position.x);
+    float firstX = front + radius + 0.75f * spacing;
+
+    int columns = std::min(6, count);
+    int rows = std::min(4, (count + columns - 1) / columns);
+    int base = columns * rows;
+    float firstZ = 0.5f * width - 0.5f * (columns - 1) * pitch;
+    if (firstX + (rows - 1) * pitch + radius >= width)
+        throw std::runtime_error("Leave room beyond the water column. Reduce the grain radius, fluid spacing, or fluid particle count.");
+    if (firstZ < radius)
+        throw std::runtime_error("The gravel pile is too wide for the box. Reduce the grain radius.");
+    if (2.f * radius + 0.0002f * width + ((count - 1) / base) * pitch >= width)
+        throw std::runtime_error("The gravel pile is too tall for the box. Reduce the grain count or radius.");
+    float mass = 2500.f * 4.188790205f * radius * radius * radius;
+    if (!(mass > 0.f && std::isfinite(mass)))
+        throw std::runtime_error("The grain radius must give a finite positive mass.");
+    std::vector<Particle> grains;
+    grains.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        int slot = i % base;
+        int row = slot / columns, column = slot % columns;
+        Vec3 position(firstX + row * pitch, radius + 0.0002f * width + (i / base) * pitch, firstZ + column * pitch);
+        grains.push_back({position, radius, Vec3(0.f), mass});
+    }
+    return grains;
+}
+
 void saveScene(const std::string& path, const std::vector<Particle>& particles) {
     std::ofstream file(path);
     if (!file) throw std::runtime_error("Could not write scene: " + path);
