@@ -418,8 +418,6 @@ With **fused response**, OptiX finds an overlapping particle pair, computes the 
 
 The OOPS fused baseline took about **24% less time** than the original Windows port on this case. The figure compares the overall scene after 4,200 steps. Individual grain paths can diverge when floating-point forces accumulate in a different order, so the final results may not look exactly the same.
 
-The current CPU and GPU suite covers exact contact sets, granular friction and rolling, fluid neighborhoods, and mixed contact exchange and tunneling. All six tests passed on the documented build. We also ran 12 short comparisons against the pinned upstream kernels. Every contact list matched exactly, and positions, velocities, and forces agreed within the comparison tolerances. Those instrumented upstream checks were separate from the runtime benchmark. Use `--validate` to compare small cases against the CPU reference.
-
 
 ## References
 
