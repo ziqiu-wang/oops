@@ -32,6 +32,9 @@ public:
     void setRenderParticles(Particle* particles, int count);
     void setMeshes(const std::vector<TriangleMesh>& meshes, const std::vector<Vec3>& colors);
 
+    void setFluidSurface(const Vec3* vertices, const Vec3* normals, int triangles);
+    void setWater(const Water& water, bool active);
+
     // stream for gpu timer measuring bvh rebuild and refit 
     cudaStream_t defaultStream() const { return nullptr; }
 

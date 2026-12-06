@@ -76,6 +76,7 @@ struct SurfaceHit {
     bool found = false;
     bool inside = false;
     bool mesh = false;
+    bool fluid = false;
 };
 
 OPTIX_INTERSECT_PROGRAM(sphere)() {
@@ -137,6 +138,27 @@ OPTIX_CLOSEST_HIT_PROGRAM(meshSurface)() {
     hit.albedo = mesh.color;
     hit.found = true;
     hit.mesh = true;
+}
+
+OPTIX_CLOSEST_HIT_PROGRAM(fluidSurface)() {
+    auto& hit = owl::getPRD<SurfaceHit>();
+    const auto& fluid = owl::getProgramData<FluidGeomData>();
+    unsigned id = optixGetPrimitiveIndex();
+    float2 bary = optixGetTriangleBarycentrics();
+    Vec3 a = fluid.vertices[3 * id], b = fluid.vertices[3 * id + 1], c = fluid.vertices[3 * id + 2];
+    Vec3 n = normalize((1.f - bary.x - bary.y) * fluid.normals[3 * id] + bary.x * fluid.normals[3 * id + 1]
+                       + bary.y * fluid.normals[3 * id + 2]);
+    Vec3 geometric = normalize(cross(b - a, c - a));
+    if (dot(geometric, n) < 0.f) geometric = -geometric;
+    Vec3 direction = optixGetWorldRayDirection();
+    hit.t = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.t * direction;
+    hit.inside = dot(geometric, direction) > 0.f;
+    hit.normal = hit.inside ? -n : n;
+    if (dot(hit.normal, direction) > -1.e-3f) hit.normal = hit.inside ? -geometric : geometric;
+    hit.albedo = Vec3(1.f);
+    hit.found = true;
+    hit.fluid = true;
 }
 
 OPTIX_MISS_PROGRAM(sky)() { owl::getPRD<SurfaceHit>().found = false; }
@@ -362,6 +384,13 @@ OPTIX_RAYGEN_PROGRAM(image)() {
                 break;
             }
             if (bounce == 0) surfaceDepth = hit.t;
+            // temp for testing
+            if (hit.fluid) {
+                float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
+                sampleColor = throughput * light * Vec3(0.2f, 0.5f, 0.9f);
+                terminated = true;
+                break;
+            }
             if (data.view != View::Path) {
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
                 sampleColor = light * hit.albedo;

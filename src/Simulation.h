@@ -8,6 +8,7 @@
 #include "GpuTimer.h"
 #include "bvhOptimizer.h"
 #include "MeshCollider.h"
+#include "FluidSurface.h"
 #include <memory>
 
 namespace oops {
@@ -43,6 +44,10 @@ public:
     Material material;
     void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
     const std::vector<TriangleMesh>& meshes() const { return meshList_; }
+
+    Water water;
+    int surfaceTriangles() const { return surfaceShown_ ? surface_.triangles() : 0; }
+    float surfaceMs() const { return surfaceMs_; }
 
     Settings settings;
     Response response;
@@ -82,6 +87,12 @@ private:
     MeshCollider meshes_;
     std::vector<TriangleMesh> meshList_;
     void refreshMeshes();
+
+    FluidSurface surface_;
+    Water builtWater_;
+    float fluidSpacing_ = 0.f, surfaceMs_ = 0.f;
+    bool surfaceDirty_ = true, surfaceShown_ = false;
+    void updateSurface(View display);
 
 };
 

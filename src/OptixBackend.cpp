@@ -12,7 +12,12 @@ struct OptixBackend::Impl {
     OWLContext context;
     OWLGroup geometryGroup, world;
     OWLGeom geometry;
-    OWLGeomType particleType, meshType;
+    OWLGeomType particleType, meshType, fluidType;
+    OWLGeom fluid = nullptr;
+    OWLGroup fluidGroup = nullptr;
+    OWLBuffer fluidVertices = nullptr, fluidIndices = nullptr;
+    size_t fluidCapacity = 0;
+    const Vec3* fluidNormals = nullptr;
     OWLGroup meshGroup = nullptr, renderWorld = nullptr;
     OWLGeom gravel = nullptr;
     OWLGroup gravelGroup = nullptr;
@@ -39,6 +44,13 @@ struct OptixBackend::Impl {
         owlGeomTypeSetIntersectProg(particleType, 0, module, "collision");
         owlGeomTypeSetIntersectProg(particleType, 1, module, "sphere");
         owlGeomTypeSetClosestHit(particleType, 1, module, "surface");
+        OWLVarDecl fluidVars[] = {
+            {"vertices", OWL_BUFPTR, OWL_OFFSETOF(FluidGeomData, vertices)},
+            {"normals", OWL_RAW_POINTER, OWL_OFFSETOF(FluidGeomData, normals)},
+            {nullptr}
+        };
+        fluidType = owlGeomTypeCreate(context, OWL_TRIANGLES, sizeof(FluidGeomData), fluidVars, -1);
+        owlGeomTypeSetClosestHit(fluidType, 1, module, "fluidSurface");
         OWLVarDecl meshVars[] = {
             {"vertices", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, vertices)},
             {"triangles", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, triangles)},
@@ -159,13 +171,74 @@ void OptixBackend::setRenderParticles(Particle* particles, int count) {
     rebuildRenderWorld();
 }
 
+void OptixBackend::setFluidSurface(const Vec3* vertices, const Vec3* normals, int triangles) {
+    auto& m = *impl_;
+    if (triangles < 0) {
+        if (!m.fluidGroup) return;
+        if (m.renderWorld) owlGroupRelease(m.renderWorld);
+        m.renderWorld = nullptr;
+        owlGroupRelease(m.fluidGroup);
+        owlGeomRelease(m.fluid);
+        m.fluidGroup = nullptr;
+        m.fluid = nullptr;
+        rebuildRenderWorld();
+        return;
+    }
+    size_t count = std::max(triangles, 1);
+    bool changed = false;
+    if (3 * count > m.fluidCapacity) {
+        if (m.fluidVertices) owlBufferRelease(m.fluidVertices), owlBufferRelease(m.fluidIndices);
+        m.fluidCapacity = 3 * (count + count / 2);
+        std::vector<uint32_t> indices(m.fluidCapacity);
+        for (size_t i = 0; i < indices.size(); ++i) indices[i] = uint32_t(i);
+        m.fluidVertices = owlDeviceBufferCreate(m.context, OWL_FLOAT3, m.fluidCapacity, nullptr);
+        m.fluidIndices = owlDeviceBufferCreate(m.context, OWL_UINT3, m.fluidCapacity / 3, indices.data());
+        changed = true;
+    }
+    auto* target = static_cast<Vec3*>(const_cast<void*>(owlBufferGetPointer(m.fluidVertices, 0)));
+    if (triangles > 0)
+        cudaCheck(cudaMemcpy(target, vertices, 3 * count * sizeof(Vec3), cudaMemcpyDeviceToDevice));
+    else
+        cudaCheck(cudaMemset(target, 0, 3 * sizeof(Vec3)));
+    cudaCheck(cudaDeviceSynchronize());
+    if (!m.fluid) {
+        m.fluid = owlGeomCreate(m.context, m.fluidType);
+        changed = true;
+    }
+    owlTrianglesSetVertices(m.fluid, m.fluidVertices, 3 * count, sizeof(Vec3), 0);
+    owlTrianglesSetIndices(m.fluid, m.fluidIndices, count, 3 * sizeof(uint32_t), 0);
+    if (changed || normals != m.fluidNormals) {
+        owlGeomSetBuffer(m.fluid, "vertices", m.fluidVertices);
+        owlGeomSetPointer(m.fluid, "normals", normals);
+        m.fluidNormals = normals;
+        changed = true;
+    }
+    if (!m.fluidGroup) {
+        m.fluidGroup = owlTrianglesGeomGroupCreate(m.context, 1, &m.fluid, OPTIX_BUILD_FLAG_PREFER_FAST_BUILD);
+        owlGroupBuildAccel(m.fluidGroup);
+        if (m.renderWorld) owlGroupRelease(m.renderWorld);
+        m.renderWorld = nullptr;
+        rebuildRenderWorld();
+        return;
+    }
+    owlGroupBuildAccel(m.fluidGroup);
+    if (changed) owlBuildSBT(m.context);
+}
+
+void OptixBackend::setWater(const Water& water, bool active) {
+    launch_.water = water;
+    launch_.waterSurface = active;
+}
+
 void OptixBackend::rebuildRenderWorld() {
     auto& m = *impl_;
-    OWLGroup children[3] = {m.geometryGroup};
-    int count = 1;
+    OWLGroup children[4];
+    int count = 0;
+    if (!m.fluidGroup) children[count++] = m.geometryGroup;
     if (m.meshGroup) children[count++] = m.meshGroup;
     if (m.gravelGroup) children[count++] = m.gravelGroup;
-    if (count > 1) {
+    if (m.fluidGroup) children[count++] = m.fluidGroup;
+    if (count > 1 || m.fluidGroup) {
         m.renderWorld = owlInstanceGroupCreate(m.context, count, children, nullptr, nullptr,
                                                OWL_MATRIX_FORMAT_OWL, OPTIX_BUILD_FLAG_PREFER_FAST_TRACE);
         owlGroupBuildAccel(m.renderWorld);

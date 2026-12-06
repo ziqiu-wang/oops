@@ -13,6 +13,7 @@ struct GeometryData {
 };
 
 struct MeshGeomData { Vec3* vertices; Triangle* triangles; Vec3 color; };
+struct FluidGeomData { Vec3* vertices; const Vec3* normals; };
 
 struct Camera {
     Vec3 origin, forward, right, up;
@@ -31,6 +32,17 @@ struct Material {
     Vec3 absorption = Vec3(1.f);
     float tintStrength = 1.f;
     Vec3 baseColor = Vec3(0.65f, 0.38f, 0.16f);
+};
+
+struct Water {
+    bool surface = true;
+    int resolution = 128;
+    float smoothing = 2.5f;
+    float thickness = 0.6f;
+    int blur = 1;
+    float ior = 1.33f;
+    float roughness = 0.02f;
+    Vec3 absorption = Vec3(1.6f, 0.5f, 0.22f);
 };
 
 struct LaunchData {
@@ -52,6 +64,8 @@ struct LaunchData {
     RenderBoundaries boundaries;
     Material material;
     bool mixedScene = false;
+    Water water;
+    bool waterSurface = false;
 };
 
 } // namespace oops
