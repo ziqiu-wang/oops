@@ -91,13 +91,12 @@ struct OptixBackend::Impl {
         owlBuildSBT(context);
     }
     ~Impl() {
+        if (denoiser) optixDenoiserDestroy(denoiser);
+        if (denoiserState) cudaFree(reinterpret_cast<void*>(denoiserState));
+        if (scratch) cudaFree(reinterpret_cast<void*>(scratch));
         owlContextDestroy(context);
         cudaEventDestroy(cudaReady);
         cudaEventDestroy(accelReady);
-        if (denoiser) {
-            optixDenoiserDestroy(denoiser);
-            denoiser = nullptr;
-        }
     }
 
     void run(OWLRayGen program, const LaunchData& data, int width, int height) {
@@ -132,7 +131,8 @@ struct OptixBackend::Impl {
 
         // compute GPU memory resources needed to execute denoiser
         OptixDenoiserSizes returnSizes;
-        optixDenoiserComputeMemoryResources(denoiser, w, h, &returnSizes);
+        if (optixDenoiserComputeMemoryResources(denoiser, w, h, &returnSizes) != OPTIX_SUCCESS)
+            throw std::runtime_error("optixDenoiserComputeMemoryResources failed");
 
         denoiserStateBytes = returnSizes.stateSizeInBytes;
         scratchBytes = returnSizes.withoutOverlapScratchSizeInBytes;
@@ -140,7 +140,8 @@ struct OptixBackend::Impl {
         cudaCheck(cudaMalloc(reinterpret_cast<void**>(&scratch), scratchBytes));
 
         cudaStream_t stream = owlParamsGetCudaStream(params, 0);
-        optixDenoiserSetup(denoiser, stream, w, h, denoiserState, denoiserStateBytes, scratch, scratchBytes);
+        if (optixDenoiserSetup(denoiser, stream, w, h, denoiserState, denoiserStateBytes, scratch, scratchBytes) != OPTIX_SUCCESS)
+            throw std::runtime_error("optixDenoiserSetup failed");
 
         dnWidth = w;
         dnHeight = h;

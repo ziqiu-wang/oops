@@ -388,11 +388,18 @@ OPTIX_RAYGEN_PROGRAM(image)() {
 
             if (bounce == 0) {
                 surfaceDepth = hit.t;
-                Vec3 camNormal = hit.normal.x * data.camera.right
-                    + hit.normal.y * data.camera.up
-                    + hit.normal.z * data.camera.forward;
+                Vec3 camNormal(dot(hit.normal, normalize(data.camera.right)),
+                    dot(hit.normal, normalize(data.camera.up)),
+                    dot(hit.normal, normalize(data.camera.forward)));
                 normalSum += camNormal;
             }
+
+            // if (hit.fluid) {
+            //     float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
+            //     sampleColor = throughput * light * Vec3(0.2f, 0.5f, 0.9f);
+            //     terminated = true;
+            //     break;
+            // }
 
             if (data.view != View::Path) { 
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
@@ -433,7 +440,7 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         color += sampleColor;
     }
     color /= float(data.samples);
-    if (data.denoise) { // write raw colors to noisy buffer
+    if (data.denoise && data.view == View::Path) { // write raw colors to noisy buffer
         int px = index.x + size.x * index.y;
         data.noisyPixels[px] = make_float4(color.x, color.y, color.z, 1.f);
         data.normal[px] = normalSum / float(data.samples);
