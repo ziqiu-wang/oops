@@ -408,13 +408,15 @@ The default mixed case advances just **8 ms per frame** and takes **80 gravel su
 
 We ran both baselines on the same seeded 4,096-sphere scene for **4,000 measured steps** at 0.1 ms after **200 warmup steps**. We used the original normal-contact settings, matching Morton order, strict collision predicates, and BVH refitting. The Windows upstream port used the authors' collision and integration kernels. Rendering was disabled for the timing runs, and the figure shows a separate replay at **0.42 simulated seconds** using the same original renderer on both states. [Original source](https://github.com/MDurgaKeerthi/Mochi-DCD-on-RT/tree/59e7d3c320e1c8a145e8f25f43e2d9e722616b1d)
 
+With **fused response**, OptiX finds an overlapping particle pair, computes the contact force, and adds it to both particles in the same GPU pass. This is how original Mochi handles contacts. With **contact-list response**, OptiX writes the overlapping pairs to a list, and a separate CUDA pass reads that list and applies the same forces. The pair list also gives extensions like history friction a way to track each contact across timesteps.
+
 | Baseline | Median wall time | Range across three runs |
 | --- | ---: | ---: |
 | Original Mochi | 1.059 s | 0.958–1.066 s |
 | OOPS with fused response | 0.809 s | 0.802–0.843 s |
 | OOPS with contact-list response | 1.016 s | 0.941–1.025 s |
 
-The OOPS fused baseline took about **24% less time** than the original Windows port on this case. The contact-list path adds storage and a separate force pass, which gives the granular extensions access to the contact pairs they need. The figure compares the overall scene after 4,200 steps. Individual grain paths can diverge when floating-point forces accumulate in a different order. At this frame the RMS position difference was **3.7 cm**.
+The OOPS fused baseline took about **24% less time** than the original Windows port on this case. The figure compares the overall scene after 4,200 steps. Individual grain paths can diverge when floating-point forces accumulate in a different order, so the final results may not look exactly the same.
 
 The current CPU and GPU suite covers exact contact sets, granular friction and rolling, fluid neighborhoods, and mixed contact exchange and tunneling. All six tests passed on the documented build. We also ran 12 short comparisons against the pinned upstream kernels. Every contact list matched exactly, and positions, velocities, and forces agreed within the comparison tolerances. Those instrumented upstream checks were separate from the runtime benchmark. Use `--validate` to compare small cases against the CPU reference.
 
