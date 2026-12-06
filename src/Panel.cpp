@@ -393,10 +393,26 @@ namespace oops
         ImGui::SliderInt("Steps/frame", &state.displayEvery, 1, 500, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Text("Sim time: %.3f s", simulation.steps * simulation.settings.timeStep());
         const bool fluid = simulation.settings.physics == Physics::Fluid;
-        ImGui::BeginDisabled(fluid);
+        const bool mochi = simulation.settings.physics == Physics::Mochi;
+        int search = int(simulation.usesGridSearch() ? NeighborSearch::Grid : NeighborSearch::Optix);
+        ImGui::BeginDisabled(mochi);
+        if (ImGui::Combo("Physics search", &search, "OptiX (RT cores)\0CUDA grid\0")) {
+            simulation.setNeighborSearch(NeighborSearch(search));
+            state.physicsMs = state.renderMs = state.presentMs = state.stepsPerSecond = state.realtimeFactor = 0.f;
+            state.accelMs = state.queryMs = state.responseMs = state.integrateMs = state.couplingMs = 0.f;
+            std::fill_n(state.frameHistory, 120, 0.f);
+            state.historyIndex = 0;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(mochi ? "The original Mochi baseline uses OptiX."
+                                    : "Switch search backends and keep the current simulation state.");
+        ImGui::EndDisabled();
+        const bool grid = simulation.usesGridSearch();
+        ImGui::BeginDisabled(fluid || grid);
         ImGui::Checkbox("Adaptive BVH", &state.adaptiveBvh);
-        if (fluid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Fluid updates the BVH when its neighbor lists need refreshing.");
+        if ((fluid || grid) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(grid ? "Physics search uses the CUDA grid."
+                                  : "Fluid updates the BVH when its neighbor lists need refreshing.");
         ImGui::EndDisabled();
 
         drawSceneTabs(simulation, state, uiScale);
@@ -455,7 +471,7 @@ namespace oops
             ImGui::Checkbox("Profile phases (slower)", &state.profilePhases);
             if (state.profilePhases)
             {
-                ImGui::Text("Per step: accel %.3f", state.accelMs);
+                ImGui::Text("Per step: index %.3f", state.accelMs);
                 ImGui::Text("          query %.3f", state.queryMs);
                 ImGui::Text("          response %.3f", state.responseMs);
                 ImGui::Text("          integrate %.3f", state.integrateMs);

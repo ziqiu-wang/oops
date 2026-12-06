@@ -1,41 +1,138 @@
 #include "OptixBackend.h"
 #include "Granular.h"
+#include "OptixBuildKernels.h"
 #include <cuda.h>
+#include <optix_function_table_definition.h>
+#include <optix_stubs.h>
 #include <owl/owl.h>
 #include <algorithm>
 
 extern "C" char OptixPrograms_ptx[];
 
 namespace oops {
+namespace {
+
+constexpr unsigned particleBuildFlags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+
+void optixCheck(OptixResult result) {
+    if (result != OPTIX_SUCCESS) throw std::runtime_error(optixGetErrorString(result));
+}
+
+struct AccelBuffers {
+    DeviceBuffer<unsigned char> scratch, output;
+    OptixTraversableHandle handle = 0;
+
+    void prepare(OptixDeviceContext context, const OptixBuildInput& input, unsigned flags) {
+        OptixAccelBuildOptions options{};
+        options.buildFlags = flags;
+        options.operation = OPTIX_BUILD_OPERATION_BUILD;
+        OptixAccelBufferSizes sizes{};
+        optixCheck(optixAccelComputeMemoryUsage(context, &options, &input, 1, &sizes));
+        auto scratchSize = std::max(sizes.tempSizeInBytes, sizes.tempUpdateSizeInBytes);
+        if (scratch.size() < scratchSize) scratch.resize(scratchSize);
+        if (output.size() < sizes.outputSizeInBytes) output.resize(sizes.outputSizeInBytes);
+    }
+
+    void build(OptixDeviceContext context, cudaStream_t stream, const OptixBuildInput& input,
+               unsigned flags, OptixBuildOperation operation) {
+        OptixAccelBuildOptions options{};
+        options.buildFlags = flags;
+        options.operation = operation;
+        optixCheck(optixAccelBuild(context, stream, &options, &input, 1,
+            reinterpret_cast<CUdeviceptr>(scratch.data()), scratch.size(),
+            reinterpret_cast<CUdeviceptr>(output.data()), output.size(), &handle, nullptr, 0));
+    }
+};
+
+struct ParticleTree {
+    DeviceBuffer<OptixAabb> bounds;
+    AccelBuffers accel;
+
+    void update(OptixDeviceContext context, cudaStream_t stream, const Particle* particles,
+                int count, float neighborRadius, bool rebuild) {
+        bool resized = bounds.size() != size_t(count);
+        if (resized) bounds.resize(count);
+        auto address = reinterpret_cast<CUdeviceptr>(bounds.data());
+        unsigned geometryFlags = OPTIX_GEOMETRY_FLAG_NONE;
+        OptixBuildInput input{};
+        input.type = OPTIX_BUILD_INPUT_TYPE_CUSTOM_PRIMITIVES;
+        auto& array = input.customPrimitiveArray;
+        array.aabbBuffers = &address;
+        array.numPrimitives = count;
+        array.strideInBytes = sizeof(OptixAabb);
+        array.flags = &geometryFlags;
+        array.numSbtRecords = 1;
+        if (resized) accel.prepare(context, input, particleBuildFlags);
+        writeProxyBounds(bounds.data(), particles, count, neighborRadius, stream);
+        accel.build(context, stream, input, particleBuildFlags,
+            rebuild || resized ? OPTIX_BUILD_OPERATION_BUILD : OPTIX_BUILD_OPERATION_UPDATE);
+    }
+};
+
+struct InstanceTree {
+    DeviceBuffer<OptixInstance> instances;
+    AccelBuffers accel;
+    BvhChildren previous;
+
+    void build(OptixDeviceContext context, cudaStream_t stream, BvhChildren children) {
+        bool resized = children.count != previous.count;
+        if (instances.size() < children.count) instances.resize(children.count);
+        bool changed = resized || !std::equal(children.entries, children.entries + children.count,
+            previous.entries, [](BvhChild a, BvhChild b) {
+                return a.handle == b.handle && a.sbtOffset == b.sbtOffset;
+            });
+        OptixBuildInput input{};
+        input.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
+        input.instanceArray.instances = reinterpret_cast<CUdeviceptr>(instances.data());
+        input.instanceArray.numInstances = children.count;
+        constexpr unsigned flags = OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
+        if (resized) accel.prepare(context, input, flags);
+        if (changed) {
+            writeInstances(instances.data(), children, stream);
+            previous = children;
+        }
+        // The child bounds change after a GAS refit even when its handle is stable.
+        accel.build(context, stream, input, flags, OPTIX_BUILD_OPERATION_BUILD);
+    }
+};
+
+} // namespace
 
 struct OptixBackend::Impl {
     OWLContext context;
-    OWLGroup geometryGroup, world;
+    OptixDeviceContext optixContext;
+    OWLGroup geometryGroup;
     OWLGeom geometry;
     OWLGeomType particleType, meshType;
-    OWLGroup meshGroup = nullptr, renderWorld = nullptr;
+    OWLGroup meshGroup = nullptr;
     OWLGeom gravel = nullptr;
     OWLGroup gravelGroup = nullptr;
+    Particle* renderGravel = nullptr;
+    int renderGravelCount = 0;
     std::vector<OWLGeom> meshGeoms;
     std::vector<OWLBuffer> meshBuffers;
     OWLRayGen query, image;
     OWLParams params;
-    cudaEvent_t cudaReady, accelReady;
+    cudaEvent_t cudaReady;
+    float neighborRadius = 0.f;
+    ParticleTree particleTree;
+    std::unique_ptr<ParticleTree> gravelTree;
+    InstanceTree physicsWorld, renderWorld;
 
     Impl(Particle* particles, int count) {
+        static const OptixResult initialized = optixInit();
+        optixCheck(initialized);
         context = owlContextCreate(nullptr, 1);
+        optixContext = owlContextGetOptixContext(context, 0);
         cudaCheck(cudaEventCreateWithFlags(&cudaReady, cudaEventDisableTiming));
-        cudaCheck(cudaEventCreateWithFlags(&accelReady, cudaEventDisableTiming));
         owlContextSetRayTypeCount(context, 2);
         OWLModule module = owlModuleCreate(context, OptixPrograms_ptx);
         OWLVarDecl geometryVars[] = {
             {"particles", OWL_RAW_POINTER, OWL_OFFSETOF(GeometryData, particles)},
-            {"neighborRadius", OWL_FLOAT, OWL_OFFSETOF(GeometryData, neighborRadius)},
             {"gravel", OWL_BOOL, OWL_OFFSETOF(GeometryData, gravel)},
             {nullptr}
         };
         particleType = owlGeomTypeCreate(context, OWL_GEOMETRY_USER, sizeof(GeometryData), geometryVars, -1);
-        owlGeomTypeSetBoundsProg(particleType, module, "proxyBounds");
         owlGeomTypeSetIntersectProg(particleType, 0, module, "collision");
         owlGeomTypeSetIntersectProg(particleType, 1, module, "sphere");
         owlGeomTypeSetClosestHit(particleType, 1, module, "surface");
@@ -59,21 +156,22 @@ struct OptixBackend::Impl {
         geometry = owlGeomCreate(context, particleType);
         owlGeomSetPrimCount(geometry, count);
         owlGeomSetPointer(geometry, "particles", particles);
-        owlGeomSet1f(geometry, "neighborRadius", 0.f);
         owlGeomSet1b(geometry, "gravel", false);
-        unsigned flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
-        geometryGroup = owlUserGeomGroupCreate(context, 1, &geometry, flags);
-        owlGroupBuildAccel(geometryGroup);
-        world = owlInstanceGroupCreate(context, 1, &geometryGroup, nullptr, nullptr,
-                                       OWL_MATRIX_FORMAT_OWL, flags);
-        owlGroupBuildAccel(world);
+        // OWL owns the hit records. The native instance references their SBT offset.
+        geometryGroup = owlUserGeomGroupCreate(context, 1, &geometry);
         owlBuildPipeline(context);
         owlBuildSBT(context);
     }
     ~Impl() {
+        cudaStreamSynchronize(stream());
         owlContextDestroy(context);
         cudaEventDestroy(cudaReady);
-        cudaEventDestroy(accelReady);
+    }
+
+    cudaStream_t stream() const { return owlParamsGetCudaStream(params, 0); }
+
+    BvhChild particleInstance() const {
+        return {particleTree.accel.handle, owlGroupGetSBTOffset(geometryGroup)};
     }
 
     void run(OWLRayGen program, const LaunchData& data, int width, int height) {
@@ -86,7 +184,8 @@ OptixBackend::OptixBackend(Particle* particles, int count, unsigned capacity)
     : impl_(std::make_unique<Impl>(particles, count)), particleCount_(count),
       initialCapacity_(capacity ? capacity : std::max(1, count * 16)) {
     launch_.particles = particles;
-    launch_.world = owlGroupGetTraversable(impl_->world, 0);
+    waitForCuda();
+    update(true);
 }
 
 OptixBackend::~OptixBackend() = default;
@@ -95,21 +194,19 @@ OptixBackend::~OptixBackend() = default;
 void OptixBackend::resize(Particle* particles, int count) {
     owlGeomSetPrimCount(impl_->geometry, count);
     owlGeomSetPointer(impl_->geometry, "particles", particles);
-    owlGroupBuildAccel(impl_->geometryGroup);
-    owlGroupBuildAccel(impl_->world);
     owlBuildSBT(impl_->context);
     particleCount_ = count;
     launch_.particles = particles;
-    launch_.world = owlGroupGetTraversable(impl_->world, 0);
+    waitForCuda();
+    update(true);
 }
 
 void OptixBackend::setMeshes(const std::vector<TriangleMesh>& meshes, const std::vector<Vec3>& colors) {
     auto& m = *impl_;
-    if (m.renderWorld) owlGroupRelease(m.renderWorld);
     if (m.meshGroup) owlGroupRelease(m.meshGroup);
     for (OWLGeom geom : m.meshGeoms) owlGeomRelease(geom);
     for (OWLBuffer buffer : m.meshBuffers) owlBufferRelease(buffer);
-    m.renderWorld = m.meshGroup = nullptr;
+    m.meshGroup = nullptr;
     m.meshGeoms.clear();
     m.meshBuffers.clear();
     for (size_t i = 0; i < meshes.size(); ++i) {
@@ -132,55 +229,35 @@ void OptixBackend::setMeshes(const std::vector<TriangleMesh>& meshes, const std:
         m.meshGroup = owlTrianglesGeomGroupCreate(m.context, m.meshGeoms.size(), m.meshGeoms.data());
         owlGroupBuildAccel(m.meshGroup);
     }
-    rebuildRenderWorld();
+    owlBuildSBT(m.context);
 }
 
 void OptixBackend::setRenderParticles(Particle* particles, int count) {
     auto& m = *impl_;
     if (!m.gravelGroup && count == 0) return;
-    if (m.renderWorld) owlGroupRelease(m.renderWorld);
-    m.renderWorld = nullptr;
     if (m.gravelGroup) {
         owlGroupRelease(m.gravelGroup);
         owlGeomRelease(m.gravel);
         m.gravelGroup = nullptr;
     }
+    m.renderGravel = particles;
+    m.renderGravelCount = count;
     if (count) {
         m.gravel = owlGeomCreate(m.context, m.particleType);
         owlGeomSetPrimCount(m.gravel, count);
         owlGeomSetPointer(m.gravel, "particles", particles);
-        owlGeomSet1f(m.gravel, "neighborRadius", 0.f);
         owlGeomSet1b(m.gravel, "gravel", true);
-        constexpr unsigned flags = OPTIX_BUILD_FLAG_ALLOW_UPDATE | OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
-        m.gravelGroup = owlUserGeomGroupCreate(m.context, 1, &m.gravel, flags);
-        owlGroupBuildAccel(m.gravelGroup);
+        m.gravelGroup = owlUserGeomGroupCreate(m.context, 1, &m.gravel);
+    } else {
+        m.gravelTree.reset();
     }
     launch_.mixedScene = count != 0;
-    rebuildRenderWorld();
-}
-
-void OptixBackend::rebuildRenderWorld() {
-    auto& m = *impl_;
-    OWLGroup children[3] = {m.geometryGroup};
-    int count = 1;
-    if (m.meshGroup) children[count++] = m.meshGroup;
-    if (m.gravelGroup) children[count++] = m.gravelGroup;
-    if (count > 1) {
-        m.renderWorld = owlInstanceGroupCreate(m.context, count, children, nullptr, nullptr,
-                                               OWL_MATRIX_FORMAT_OWL, OPTIX_BUILD_FLAG_PREFER_FAST_TRACE);
-        owlGroupBuildAccel(m.renderWorld);
-    }
     owlBuildSBT(m.context);
 }
 
 void OptixBackend::waitForCuda() {
-    auto contextStream = owlContextGetStream(impl_->context, 0);
-    auto launchStream = owlParamsGetCudaStream(impl_->params, 0);
     cudaCheck(cudaEventRecord(impl_->cudaReady, nullptr));
-    cudaCheck(cudaStreamWaitEvent(contextStream, impl_->cudaReady));
-    cudaCheck(cudaStreamWaitEvent(launchStream, impl_->cudaReady));
-    cudaCheck(cudaEventRecord(impl_->accelReady, contextStream));
-    cudaCheck(cudaStreamWaitEvent(launchStream, impl_->accelReady));
+    cudaCheck(cudaStreamWaitEvent(impl_->stream(), impl_->cudaReady));
 }
 
 void OptixBackend::setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries) {
@@ -194,14 +271,11 @@ void OptixBackend::setMaterial(const Material& material) {
 }
 
 void OptixBackend::update(bool rebuild) {
-    if (rebuild) {
-        owlGroupBuildAccel(impl_->geometryGroup);
-        owlGroupBuildAccel(impl_->world);
-    } else {
-        owlGroupRefitAccel(impl_->geometryGroup);
-        owlGroupRefitAccel(impl_->world);
-    }
-    launch_.world = owlGroupGetTraversable(impl_->world, 0);
+    auto& m = *impl_;
+    auto stream = m.stream();
+    m.particleTree.update(m.optixContext, stream, launch_.particles, particleCount_, m.neighborRadius, rebuild);
+    m.physicsWorld.build(m.optixContext, stream, {{m.particleInstance()}, 1});
+    launch_.world = m.physicsWorld.accel.handle;
 }
 
 unsigned OptixBackend::findContacts(const Settings& settings) {
@@ -210,7 +284,7 @@ unsigned OptixBackend::findContacts(const Settings& settings) {
 }
 
 void OptixBackend::setNeighborRadius(float radius) {
-    owlGeomSet1f(impl_->geometry, "neighborRadius", radius);
+    impl_->neighborRadius = radius;
 }
 
 unsigned OptixBackend::findNeighbors(float radius) {
@@ -225,7 +299,7 @@ unsigned OptixBackend::findPairs() {
     launch_.emitContacts = true;
     launch_.contactCount = counter_.data();
     for (;;) {
-        counter_.clear();
+        cudaCheck(cudaMemsetAsync(counter_.data(), 0, sizeof(unsigned), impl_->stream()));
         launch_.contacts = contacts_.data();
         launch_.capacity = static_cast<unsigned>(contacts_.size());
         impl_->run(impl_->query, launch_, particleCount_, 1);
@@ -236,6 +310,7 @@ unsigned OptixBackend::findPairs() {
 }
 
 void OptixBackend::accumulateForces(Vec3* forces, const Settings& settings) {
+    waitForCuda();
     launch_.settings = settings;
     launch_.contact = contactParameters(settings);
     launch_.emitContacts = false;
@@ -255,13 +330,26 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
     launch_.camera = camera;
     launch_.samples = samples;
     
+    auto& m = *impl_;
     LaunchData data = launch_;
-    if (impl_->renderWorld) {
-        if (impl_->gravelGroup) owlGroupRefitAccel(impl_->gravelGroup);
-        owlGroupBuildAccel(impl_->renderWorld);
-        data.world = owlGroupGetTraversable(impl_->renderWorld, 0);
+    if (m.meshGroup || m.gravelGroup) {
+        BvhChildren children{{m.particleInstance()}, 1};
+        if (m.meshGroup) {
+            children.entries[children.count++] = {
+                owlGroupGetTraversable(m.meshGroup, 0), owlGroupGetSBTOffset(m.meshGroup)
+            };
+        }
+        if (m.gravelGroup) {
+            if (!m.gravelTree) m.gravelTree = std::make_unique<ParticleTree>();
+            m.gravelTree->update(m.optixContext, m.stream(), m.renderGravel, m.renderGravelCount, 0.f, false);
+            children.entries[children.count++] = {
+                m.gravelTree->accel.handle, owlGroupGetSBTOffset(m.gravelGroup)
+            };
+        }
+        m.renderWorld.build(m.optixContext, m.stream(), children);
+        data.world = m.renderWorld.accel.handle;
     }
-    impl_->run(impl_->image, data, width, height);
+    m.run(m.image, data, width, height);
 }
 
 std::vector<uint32_t> OptixBackend::render(const Camera& camera, int width,
@@ -272,7 +360,7 @@ std::vector<uint32_t> OptixBackend::render(const Camera& camera, int width,
 }
 
 cudaStream_t OptixBackend::launchStream() const {
-    return static_cast<cudaStream_t>(owlParamsGetCudaStream(impl_->params, 0));
+    return impl_->stream();
 }
 
 } // namespace oops

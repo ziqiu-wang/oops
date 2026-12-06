@@ -1,6 +1,7 @@
 #include "FluidSolver.h"
 #include "FluidGrains.h"
 #include "OptixBackend.h"
+#include "GridSearch.h"
 #include <algorithm>
 #include <chrono>
 #include <thrust/binary_search.h>
@@ -246,7 +247,7 @@ FluidSolver::FluidSolver(const std::vector<Particle>& initial, const Settings& s
 }
 
 bool FluidSolver::needsNeighbors(Particle* particles) {
-    if (!builds_ || margin_ == 0.f) return true;
+    if (!neighborsValid_ || margin_ == 0.f) return true;
     float halfMargin = 0.5f * margin_;
     moved_.clear();
     checkMovement<<<(count_ + blockSize - 1) / blockSize, blockSize>>>(particles,
@@ -255,17 +256,23 @@ bool FluidSolver::needsNeighbors(Particle* particles) {
 }
 
 void FluidSolver::refreshNeighbors(Particle* particles, OptixBackend& backend, bool rebuild,
-                                   bool profile, Timings& timings) {
+                                   bool profile, Timings& timings, GridSearch* grid) {
+    float radius = kernel_.radius + margin_;
     auto start = Clock::now();
-    backend.waitForCuda();
-    backend.update(rebuild);
+    if (grid) {
+        grid->build(particles, count_, radius);
+    } else {
+        backend.waitForCuda();
+        backend.update(rebuild);
+    }
     timings.accel += elapsed(start, profile);
     start = Clock::now();
-    unsigned pairs = backend.findNeighbors(kernel_.radius + margin_);
+    unsigned pairs = grid ? grid->findPairs(particles, count_, radius) : backend.findNeighbors(radius);
     if (keys_.size() < pairs) keys_.resize(std::max<size_t>(pairs, keys_.size() * 2));
     pairCount_ = 0;
     if (pairs) {
-        makeFluidKeys<<<(pairs + blockSize - 1) / blockSize, blockSize>>>(backend.deviceContacts(), keys_.data(), pairs);
+        const Contact* contacts = grid ? grid->pairs().data() : backend.deviceContacts();
+        makeFluidKeys<<<(pairs + blockSize - 1) / blockSize, blockSize>>>(contacts, keys_.data(), pairs);
         auto begin = thrust::device_pointer_cast(keys_.data());
         thrust::sort(begin, begin + pairs);
         // Flatten directed pairs into rows and discard duplicate traversal hits.
@@ -278,12 +285,13 @@ void FluidSolver::refreshNeighbors(Particle* particles, OptixBackend& backend, b
         offsets_.clear();
     }
     saveReference<<<(count_ + blockSize - 1) / blockSize, blockSize>>>(particles, referencePositions_.data(), count_);
+    neighborsValid_ = true;
     ++builds_;
     timings.query += elapsed(start, profile);
 }
 
 void FluidSolver::step(Particle* particles, const Settings& settings, OptixBackend& backend,
-                       bool rebuild, bool profile, Timings& timings, FluidGrains* grains) {
+                       bool rebuild, bool profile, Timings& timings, FluidGrains* grains, GridSearch* grid) {
     int blocks = (count_ + blockSize - 1) / blockSize;
     float dt = settings.fluid.dt;
     auto start = Clock::now();
@@ -302,7 +310,7 @@ void FluidSolver::step(Particle* particles, const Settings& settings, OptixBacke
         auto start = Clock::now();
         bool refresh = rebuild || needsNeighbors(particles);
         timings.query += elapsed(start, profile);
-        if (refresh) refreshNeighbors(particles, backend, rebuild, profile, timings);
+        if (refresh) refreshNeighbors(particles, backend, rebuild, profile, timings, grid);
         rebuild = false;
         return Neighbors{offsets_.data(), keys_.data()};
     };
@@ -340,9 +348,9 @@ void FluidSolver::diagnostics(Diagnostics& result) const {
     }
 }
 
-bool FluidSolver::validateNeighbors(Particle* particles, OptixBackend& backend) {
+bool FluidSolver::validateNeighbors(Particle* particles, OptixBackend& backend, GridSearch* grid) {
     Timings unused;
-    if (needsNeighbors(particles)) refreshNeighbors(particles, backend, false, false, unused);
+    if (needsNeighbors(particles)) refreshNeighbors(particles, backend, false, false, unused, grid);
     auto reference = referencePositions_.download();
     std::vector<Particle> current(count_);
     cudaCheck(cudaMemcpy(current.data(), particles, current.size() * sizeof(Particle), cudaMemcpyDeviceToHost));

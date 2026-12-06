@@ -132,6 +132,74 @@ void separationAndStartup() {
         require(dam.diagnostics().maximumSpeed < 0.01f, "dam block starts at rest with gravity off");
     }
 }
+void gravelCoupling() {
+    auto s = fluidSettings();
+    s.fluid.dt = 0.002f;
+    Particle water{Vec3(0.377f, 0.5f, 0.5f), 0.02f, Vec3(10.f, 0.f, 0.f), 0.125f};
+    Particle grain{Vec3(0.45f, 0.5f, 0.5f), 0.05f, Vec3(0.f), 1.f};
+    Simulation scene({water}, s);
+    scene.setGravel({grain}, false);
+    scene.step();
+    auto liquid = scene.particles().front();
+    auto solid = scene.gravelParticles().front();
+    Vec3 momentum = water.mass * water.velocity;
+    float kinetic = water.mass * dot(water.velocity, water.velocity);
+    require(length(liquid.mass * liquid.velocity + solid.mass * solid.velocity - momentum) < 1.e-4f,
+            "fluid-grain impact conserves linear momentum");
+    require(solid.velocity.x > 0.f && length(liquid.velocity - solid.velocity) < 1.e-3f,
+            "head-on impact transfers momentum and removes closing velocity");
+    require(liquid.mass * dot(liquid.velocity, liquid.velocity) + solid.mass * dot(solid.velocity, solid.velocity) <= kinetic,
+            "water-grain impulse adds no kinetic energy");
+    require(fabsf(length(liquid.position - solid.position) - 1.2f * grain.radius) < 1.e-5f,
+            "water stops at the capped grain clearance");
+
+    // The particle's end point would be beyond the far side without a swept query.
+    water.velocity.x = 100.f;
+    scene.upload({water});
+    scene.setGravel({grain}, true);
+    scene.step();
+    liquid = scene.particles().front();
+    solid = scene.gravelParticles().front();
+    require(liquid.position.x < grain.position.x - grain.radius && fabsf(liquid.velocity.x) < 1.e-3f,
+            "fast fluid cannot tunnel through a locked grain");
+    require(length(solid.position - grain.position) == 0.f && length(solid.velocity) == 0.f,
+            "locked gravel is stationary");
+
+    // A moving grain can also cross the original position of a stationary fluid sample.
+    water.position.x = 0.52f;
+    water.velocity.x = 0.f;
+    grain.velocity.x = 100.f;
+    scene.upload({water});
+    scene.setGravel({grain}, false);
+    scene.step();
+    liquid = scene.particles().front();
+    solid = scene.gravelParticles().front();
+    require(liquid.position.x > solid.position.x + grain.radius && liquid.velocity.x > 0.f,
+            "relative sweep catches fast gravel moving into the fluid");
+
+    scene.view = View::Preview;
+    auto image = scene.render(160, 120, 1);
+    auto plane = placeMesh(makeShape(MeshShape::Plane, 0.f), Vec3(0.5f, 0.3f, 0.5f), Vec3(0.f));
+    scene.setMeshes({plane});
+    require(image != scene.render(160, 120, 1), "mesh renders alongside fluid and gravel");
+    scene.setMeshes({});
+    require(image == scene.render(160, 120, 1), "removing the mesh restores the mixed scene");
+    scene.setGravel({}, false);
+    require(!scene.hasGravel() && scene.gravelParticles().empty() && image != scene.render(160, 120, 1),
+            "separate gravel geometry is rendered and can be removed");
+
+    // Finish inside the old fluid-sized shell, but outside the capped shell of the small grain.
+    water = drop(0.423f, 0.5f, 5.f);
+    grain.radius = 0.01f;
+    grain.velocity = Vec3(0.f);
+    scene.upload({water});
+    scene.setGravel({grain}, true);
+    scene.step();
+    liquid = scene.particles().front();
+    require(fabsf(liquid.position.x - (water.position.x + s.fluid.dt * water.velocity.x)) < 1.e-5f &&
+            length(liquid.velocity - water.velocity) < 1.e-3f,
+            "small grains leave room for water outside the capped clearance");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -141,8 +209,9 @@ int main(int argc, char** argv) {
         if (suite == "all" || suite == "compression") compression();
         if (suite == "all" || suite == "smoothing") smoothing();
         if (suite == "all" || suite == "startup") separationAndStartup();
-        require(suite == "all" || suite == "neighbors" || suite == "compression" || suite == "smoothing" || suite == "startup",
-                "expected neighbors, compression, smoothing or startup");
+        if (suite == "all" || suite == "coupling") gravelCoupling();
+        require(suite == "all" || suite == "neighbors" || suite == "compression" || suite == "smoothing"
+                || suite == "startup" || suite == "coupling", "expected neighbors, compression, smoothing, startup or coupling");
         std::cout << "PASS fluid tests (" << suite << ")\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

@@ -30,6 +30,7 @@ namespace
                      "  --steps N --warmup N        Defaults: 1000 steps, no warmup\n"
                      "  --response contacts|fused   Default: contacts\n"
                      "  --physics mochi|normal|nohistory|history|fluid  Default: mochi\n"
+                     "  --search optix|grid         Contact/neighbor search for granular and PBF (default: optix)\n"
                      "  --friction F --wall-friction F --kt-ratio F --tangent-damping F\n"
                      "  --wall-friction F          Sliding coefficient; -1 inherits --friction (default)\n"
                      "  --fluid-spacing F --rest-density F --fluid-iterations N\n"
@@ -80,6 +81,7 @@ int main(int argc, char **argv)
         float timestep = settings.dt;
         bool customTimestep = false;
         Response response = Response::Contacts;
+        NeighborSearch search = NeighborSearch::Optix;
         std::string input, saveInput, snapshot, image, timingFile;
         std::string scene, renderDir = "build/frames";
         std::string stateDir = "build/states";
@@ -194,6 +196,12 @@ int main(int argc, char **argv)
             }
             else if (option == "--samples") samples = std::stoi(value());
             else if (option == "--profile") profile = true;
+            else if (option == "--search") {
+                std::string method = value();
+                if (method == "optix") search = NeighborSearch::Optix;
+                else if (method == "grid") search = NeighborSearch::Grid;
+                else throw std::runtime_error("Unknown search backend: " + method);
+            }
             else if (option == "--adaptive-bvh") adaptiveBvh = true;
             else if (option == "--metrics") metrics = value();
             else if (option == "--live-frames") liveFrames = std::stoi(value());
@@ -270,6 +278,8 @@ int main(int argc, char **argv)
             throw std::runtime_error("Generated fluid scenes are dam-break, pool, and dam-break-gravel.");
         if (startsFluid && adaptiveBvh)
             throw std::runtime_error("--adaptive-bvh is for granular physics. Fluid uses its neighbor cache to schedule BVH updates.");
+        if (search == NeighborSearch::Grid && (settings.physics == Physics::Mochi || adaptiveBvh || rebuildEvery))
+            throw std::runtime_error("--search grid requires granular or fluid physics and uses its own index updates.");
 
         const int bvhSchedule = adaptiveBvh ? -1 : rebuildEvery;
         auto initial = !input.empty() ? loadScene(input)
@@ -281,7 +291,7 @@ int main(int argc, char **argv)
         }
         if (morton)
             mortonSort(initial);
-        Simulation simulation(initial, settings, response);
+        Simulation simulation(initial, settings, response, 0, search);
         if (startsMixed)
             simulation.setGravel(makeDamBreakGravel(initial, gravelCount, settings), lockGravel);
         simulation.view = view;
@@ -291,7 +301,8 @@ int main(int argc, char **argv)
 
         if (validate && startsFluid) {
             bool correct = simulation.validateFluidNeighbors();
-            std::cout << "OptiX fluid neighbors vs CPU: " << (correct ? "PASS\n" : "FAIL\n");
+            std::cout << (search == NeighborSearch::Grid ? "CUDA grid" : "OptiX")
+                      << " fluid neighbors vs CPU: " << (correct ? "PASS\n" : "FAIL\n");
             if (!correct) return 1;
         }
         else if (validate)
@@ -524,7 +535,8 @@ int main(int argc, char **argv)
 
                     for (int i = 0; i < stepsThisFrame; ++i)
                     {
-                        const bool adaptive = panel.adaptiveBvh && simulation.settings.physics != Physics::Fluid;
+                        const bool adaptive = panel.adaptiveBvh && !simulation.usesGridSearch()
+                                           && simulation.settings.physics != Physics::Fluid;
                         simulation.step(adaptive ? -1 : rebuildEvery);
                         afterStep();
                     }
