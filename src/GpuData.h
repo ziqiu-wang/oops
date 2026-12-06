@@ -66,6 +66,9 @@ struct LaunchData {
     bool mixedScene = false;
     Water water;
     bool waterSurface = false;
+    bool denoise = false;
+    float4* noisyPixels = nullptr; // non lossy raw pixel colors
+    Vec3* normal = nullptr;
 };
 
 } // namespace oops

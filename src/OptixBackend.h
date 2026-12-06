@@ -19,6 +19,7 @@ public:
     void waitForCuda(); // Order default-stream physics before OWL's two streams.
     void setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries);
     void setMaterial(const Material& material);
+    void setDenoise(bool denoise);
     unsigned findContacts(const Settings& settings);
     void setNeighborRadius(float radius);
     unsigned findNeighbors(float radius);
@@ -49,6 +50,9 @@ private:
     DeviceBuffer<Contact> contacts_;
     DeviceBuffer<unsigned> counter_{1};
     DeviceBuffer<uint32_t> pixels_;
+    DeviceBuffer<float4> noisyPixels_;
+    DeviceBuffer<float3> denoised_;
+    DeviceBuffer<Vec3> normal_;
     LaunchData launch_;
     int particleCount_;
     unsigned initialCapacity_;

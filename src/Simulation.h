@@ -44,6 +44,7 @@ public:
     Material material;
     void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
     const std::vector<TriangleMesh>& meshes() const { return meshList_; }
+    void toggleDenoise();
 
     Water water;
     int surfaceTriangles() const { return surfaceShown_ ? surface_.triangles() : 0; }
@@ -54,6 +55,7 @@ public:
     Timings timings;
     int steps = 0;
 
+    bool denoise = false;
     bool profile = false;
 
 private:

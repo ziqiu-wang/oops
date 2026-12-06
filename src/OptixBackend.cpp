@@ -1,8 +1,11 @@
 #include "OptixBackend.h"
 #include "Granular.h"
+#include "Denoise.h"
 #include <cuda.h>
 #include <owl/owl.h>
 #include <algorithm>
+#include <optix_stubs.h>
+#include <optix_function_table_definition.h>
 
 extern "C" char OptixPrograms_ptx[];
 
@@ -26,6 +29,11 @@ struct OptixBackend::Impl {
     OWLRayGen query, image;
     OWLParams params;
     cudaEvent_t cudaReady, accelReady;
+    OptixDenoiser denoiser = nullptr;
+    int dnWidth = 0, dnHeight = 0;
+    CUdeviceptr denoiserState = 0, scratch = 0;
+    size_t denoiserStateBytes = 0, scratchBytes = 0;
+    
 
     Impl(Particle* particles, int count) {
         context = owlContextCreate(nullptr, 1);
@@ -86,11 +94,101 @@ struct OptixBackend::Impl {
         owlContextDestroy(context);
         cudaEventDestroy(cudaReady);
         cudaEventDestroy(accelReady);
+        if (denoiser) {
+            optixDenoiserDestroy(denoiser);
+            denoiser = nullptr;
+        }
     }
 
     void run(OWLRayGen program, const LaunchData& data, int width, int height) {
         owlParamsSetRaw(params, "data", &data);
         owlLaunch2D(program, width, height, params);
+    }
+
+    void createDenoiser() {
+        if (denoiser) return; // already created 
+        static bool optixReady = false;
+        if (!optixReady) {
+            if (optixInit() != OPTIX_SUCCESS) throw std::runtime_error("optixInit failed");
+            optixReady = true;
+        }
+        OptixDenoiserOptions opt{};
+        // use guides?
+        opt.guideAlbedo = 0;
+        opt.guideNormal = 1;
+        OptixResult r = optixDenoiserCreate(owlContextGetOptixContext(context, 0), OPTIX_DENOISER_MODEL_KIND_HDR, &opt, &denoiser);
+        if (r != OPTIX_SUCCESS) throw std::runtime_error("optixDenoiserCreate failed");
+    }
+
+    void setupDenoiser(int w, int h) {
+        if (w == dnWidth && h == dnHeight) return;
+
+        // else set up for current image size 
+
+        cudaCheck(cudaDeviceSynchronize()); 
+        // since CUdeviceptr is an integer & need pointer for cudaFree
+        if (denoiserState) cudaFree(reinterpret_cast<void*>(denoiserState)); 
+        if (scratch) cudaFree(reinterpret_cast<void*>(scratch));
+
+        // compute GPU memory resources needed to execute denoiser
+        OptixDenoiserSizes returnSizes;
+        optixDenoiserComputeMemoryResources(denoiser, w, h, &returnSizes);
+
+        denoiserStateBytes = returnSizes.stateSizeInBytes;
+        scratchBytes = returnSizes.withoutOverlapScratchSizeInBytes;
+        cudaCheck(cudaMalloc(reinterpret_cast<void**>(&denoiserState), denoiserStateBytes));
+        cudaCheck(cudaMalloc(reinterpret_cast<void**>(&scratch), scratchBytes));
+
+        cudaStream_t stream = owlParamsGetCudaStream(params, 0);
+        optixDenoiserSetup(denoiser, stream, w, h, denoiserState, denoiserStateBytes, scratch, scratchBytes);
+
+        dnWidth = w;
+        dnHeight = h;
+    }
+
+    void invokeDenoiser(int w, int h, CUdeviceptr noisy, CUdeviceptr normal, CUdeviceptr denoised) {
+
+        cudaStream_t stream = owlParamsGetCudaStream(params, 0);
+
+        OptixDenoiserParams dnParams{}; // default params
+
+        OptixDenoiserGuideLayer dnGuides{};
+        // albedo, normal
+        OptixImage2D normalImg{};
+        normalImg.data = normal;
+        normalImg.width = w;
+        normalImg.height = h;
+        normalImg.pixelStrideInBytes = 12;
+        normalImg.rowStrideInBytes = w * 12;
+        normalImg.format = OPTIX_PIXEL_FORMAT_FLOAT3;
+
+        dnGuides.normal = normalImg;
+
+        OptixDenoiserLayer dnLayer{};
+        OptixImage2D noisyImg{};
+        noisyImg.data = noisy;
+        noisyImg.width = w;
+        noisyImg.height = h;
+        noisyImg.pixelStrideInBytes = 16;
+        noisyImg.rowStrideInBytes = w * 16;
+        noisyImg.format = OPTIX_PIXEL_FORMAT_FLOAT4;
+
+        OptixImage2D denoisedImg{};
+        denoisedImg.data = denoised;
+        denoisedImg.width = w;
+        denoisedImg.height = h;
+        denoisedImg.pixelStrideInBytes = 12;
+        denoisedImg.rowStrideInBytes = w * 12;
+        denoisedImg.format = OPTIX_PIXEL_FORMAT_FLOAT3;
+
+        dnLayer.input = noisyImg;
+        dnLayer.output = denoisedImg;
+
+        OptixResult r = optixDenoiserInvoke(denoiser, stream, &dnParams,
+            denoiserState, denoiserStateBytes,
+            &dnGuides, &dnLayer, 1, 0, 0, scratch, scratchBytes);
+
+        if (r != OPTIX_SUCCESS) throw std::runtime_error("optixDenoiserInvoke failed!");
     }
 };
 
@@ -266,6 +364,10 @@ void OptixBackend::setMaterial(const Material& material) {
     launch_.material = material;
 }
 
+void OptixBackend::setDenoise(bool denoise) {
+    launch_.denoise = denoise;
+}
+
 void OptixBackend::update(bool rebuild) {
     if (rebuild) {
         owlGroupBuildAccel(impl_->geometryGroup);
@@ -327,6 +429,21 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
     launch_.pixels = devicePixels;
     launch_.camera = camera;
     launch_.samples = samples;
+
+    // 
+    size_t n = size_t(width * height);
+    if (noisyPixels_.size() != n) {
+        noisyPixels_.resize(n);
+        denoised_.resize(n);
+        normal_.resize(n);
+    }
+    launch_.noisyPixels = noisyPixels_.data();
+    launch_.normal = normal_.data();
+    
+    if (launch_.denoise && launch_.view == View::Path) { // if enabled 
+        impl_->createDenoiser();
+        impl_->setupDenoiser(width, height);
+    }
     
     LaunchData data = launch_;
     if (impl_->renderWorld) {
@@ -335,6 +452,15 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
         data.world = owlGroupGetTraversable(impl_->renderWorld, 0);
     }
     impl_->run(impl_->image, data, width, height);
+
+    if (data.denoise && launch_.view == View::Path) {
+        impl_->invokeDenoiser(width, height,
+            reinterpret_cast<CUdeviceptr>(noisyPixels_.data()), 
+            reinterpret_cast<CUdeviceptr>(normal_.data()),
+            reinterpret_cast<CUdeviceptr>(denoised_.data()));
+        displayDenoised(denoised_.data(), devicePixels, width * height, launchStream());
+    }
+   
 }
 
 std::vector<uint32_t> OptixBackend::render(const Camera& camera, int width,

@@ -427,4 +427,8 @@ namespace oops
             if (wall[i].normalForce > 0.f) writeContact(walls, unsigned(i / 6), unsigned(i % 6), wall[i]);
     }
 
+    void Simulation::toggleDenoise() {
+        backend_->setDenoise(denoise);
+    }
+
 } // namespace oops

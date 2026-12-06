@@ -207,7 +207,6 @@ namespace oops
             };
             if (ImGui::BeginTabItem("Granular", nullptr, flags(SceneTab::Granular))) {
                 state.tab = SceneTab::Granular;
-                ImGui::SeparatorText("Material (apply with Reset)");
                 int physics = int(state.granular.physics);
                 ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0");
                 state.granular.physics = Physics(physics);
@@ -405,6 +404,9 @@ namespace oops
         ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
                                             : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
+        if (ImGui::Checkbox("OptiX Denoiser", &simulation.denoise)) {
+            simulation.toggleDenoise();
+        }
         ImGui::Checkbox("Show boundaries", &simulation.showBoundaries);
         drawCustomMatSection(simulation.material, state.view == int(View::Path));
         if (state.view == 3)

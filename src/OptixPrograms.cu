@@ -357,9 +357,11 @@ OPTIX_RAYGEN_PROGRAM(image)() {
     auto size = optixGetLaunchDimensions();
     unsigned state = 1u + index.x + size.x * index.y;
     Vec3 color(0.f);
+    Vec3 normalSum(0.f);
     const float pixelAngle = 2.f * length(data.camera.up) / size.y;
     int grid = int(ceilf(sqrtf(float(data.samples))));
     const float diffuseWeight = (1.f - mat.transmission) * (1.f - mat.metallic);
+    
     for (int sample = 0; sample < data.samples; ++sample) {
         float sx = data.view == View::Path ? randomFloat(state) : (sample % grid + 0.5f) / grid;
         float sy = data.view == View::Path ? randomFloat(state) : (sample / grid + 0.5f) / grid;
@@ -383,20 +385,22 @@ OPTIX_RAYGEN_PROGRAM(image)() {
                 terminated = true;
                 break;
             }
-            if (bounce == 0) surfaceDepth = hit.t;
-            // temp for testing
-            if (hit.fluid) {
-                float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
-                sampleColor = throughput * light * Vec3(0.2f, 0.5f, 0.9f);
-                terminated = true;
-                break;
+
+            if (bounce == 0) {
+                surfaceDepth = hit.t;
+                Vec3 camNormal = hit.normal.x * data.camera.right
+                    + hit.normal.y * data.camera.up
+                    + hit.normal.z * data.camera.forward;
+                normalSum += camNormal;
             }
-            if (data.view != View::Path) {
+
+            if (data.view != View::Path) { 
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
                 sampleColor = light * hit.albedo;
                 terminated = true;
                 break;
             }
+
             if (hit.mesh) {
                 // Obstacles have their own opaque color.
                 throughput *= hit.albedo;
@@ -429,6 +433,13 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         color += sampleColor;
     }
     color /= float(data.samples);
+    if (data.denoise) { // write raw colors to noisy buffer
+        int px = index.x + size.x * index.y;
+        data.noisyPixels[px] = make_float4(color.x, color.y, color.z, 1.f);
+        data.normal[px] = normalSum / float(data.samples);
+        return;
+    }
     color = Vec3(sqrtf(color.x), sqrtf(color.y), sqrtf(color.z));
-    data.pixels[index.x + size.x * index.y] = owl::make_rgba(color);
+    // write to image buffer
+    data.pixels[index.x + size.x * index.y] = owl::make_rgba(color); // packed 8-bit pixels
 }
