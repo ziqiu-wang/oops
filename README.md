@@ -310,6 +310,12 @@ Meshes are loaded from OBJ files with tinyobjloader or generated as built-in sha
 
 Drawing thousands of separate spheres looks like beads, not water. When **Liquid surface** is on, we rebuild a triangle mesh from the fluid particles and render that instead.
 
+| Particles | Liquid surface, Stable Preview | Liquid surface, Path traced |
+| :---: | :---: | :---: |
+| ![The splash drawn as individual particles](docs/assets/liquid-mesh-sidebyside0.png) | ![The same splash as a reconstructed opaque surface](docs/assets/liquid-mesh-sidebyside1.png) | ![The same splash as transparent path-traced water](docs/assets/liquid-mesh-sidebyside2.png) |
+
+*These show the same moment of a dam-break splash simulation, but with different views. The reconstructed surface turns the particles into a continuous liquid with round droplets, and the Water Material makes it transparent in the Path traced view.*
+
 ```mermaid
 flowchart LR
     A["Fluid particles"] --> B["Splat weights onto a grid"]
