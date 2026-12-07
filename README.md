@@ -108,7 +108,15 @@ Left-drag in the viewport to orbit, right-drag to pan, and scroll to zoom. Selec
 
 ### Granular
 
-![granular img](docs/assets/granular-img.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="img/granular_friction.gif" width="800" alt="Granular Friction Scene"><br>
+      </td>
+    </tr>
+  </table>
+</div>
 
 #### Granular material controls
 
@@ -154,10 +162,22 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 ### PBF Fluid
 
-<p>
-<img height="250" src="docs/assets/fluid-tab.png" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
-<img height="250" src="img/pbf_scene.gif" alt="Position Based Fluids dam break">
-</p>
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="docs/assets/fluid-tab.png" width="100%" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
+        <br>
+        <sub><b>Fluid tab</b> – dam-break scene with solver controls</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/pbf_scene.gif" width="100%" alt="Position Based Fluids dam break">
+        <br>
+        <sub><b>Position Based Fluids</b> – dam-break simulation</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 Use **Apply fluid scene** or **Reset** to run these settings.
 
@@ -215,20 +235,6 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 
 Use **Path traced** to edit the **Custom Material** controls.
 
-![custom material granular](docs/assets/custom_material.png)
-
-| Material control | What it changes |
-| --- | --- |
-| **Transmission** | Increases the share of light that can pass through a particle. It has the most visible effect on nonmetallic particles. |
-| **Metallic** | Shifts the surface from diffuse color toward colored, metal-like reflections. |
-| **Roughness** | Controls how sharp the reflections are. Lower values give sharper highlights and higher values make them blurrier. |
-| **IOR** | Index of refraction. Controls how much light reflects at the surface and how strongly transmitted light bends. |
-| **Base color** | Sets the main surface color. |
-| **Absorption** | Controls how quickly each color channel fades as light travels through the particle. Longer paths absorb more light. |
-| **Per-grain variation** | Varies the brightness of the base color from particle to particle. |
-
-In fluid scenes, the **Water** section builds a smooth liquid surface from the particles. Select **Path traced** or **Stable Preview** to see it. In the other views the particles are drawn directly. **Water Material** has the same controls as Custom Material, applied to the liquid.
-
 <div align="center">
   <table>
     <tr>
@@ -255,6 +261,18 @@ In fluid scenes, the **Water** section builds a smooth liquid surface from the p
     </tr>
   </table>
 </div>
+
+| Material control | What it changes |
+| --- | --- |
+| **Transmission** | Increases the share of light that can pass through a particle. It has the most visible effect on nonmetallic particles. |
+| **Metallic** | Shifts the surface from diffuse color toward colored, metal-like reflections. |
+| **Roughness** | Controls how sharp the reflections are. Lower values give sharper highlights and higher values make them blurrier. |
+| **IOR** | Index of refraction. Controls how much light reflects at the surface and how strongly transmitted light bends. |
+| **Base color** | Sets the main surface color. |
+| **Absorption** | Controls how quickly each color channel fades as light travels through the particle. Longer paths absorb more light. |
+| **Per-grain variation** | Varies the brightness of the base color from particle to particle. |
+
+In fluid scenes, the **Water** section builds a smooth liquid surface from the particles. Select **Path traced** or **Stable Preview** to see it. In the other views the particles are drawn directly. **Water Material** has the same controls as Custom Material, applied to the liquid.
 
 | Water control | What it changes |
 | --- | --- |
