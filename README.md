@@ -324,7 +324,7 @@ flowchart LR
 
 ### OptiX denoiser
 
-Path tracing at low sample counts is fast but noisy. With **OptiX Denoiser** on, the Path traced view writes its raw colors and surface normals to separate buffers and runs NVIDIA's AI denoiser on them. The result is converted to 8-bit pixels for display. This lets you keep **Samples** low for interactive use without a grainy image. The denoiser is created on first use and set up again whenever the viewport size changes.
+Path tracing at low sample counts is fast but noisy. With **OptiX Denoiser** on, the Path traced view writes its raw colors and surface normals to separate buffers and runs NVIDIA's AI denoiser on them. The result is converted to 8-bit pixels for display. This lets you keep **Samples** low for interactive use without a grainy image, which is necessary for rendering in real-time. The denoiser is created on first use and set up again whenever the viewport size changes.
 
 ## Performance and validation
 
