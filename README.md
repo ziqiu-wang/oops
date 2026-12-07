@@ -4,7 +4,15 @@
 
 Drop a pile of gravel, release a column of water-like fluid, or send the wave into the gravel and watch both move. You can build your own scenes, tune the materials, and choose how the GPU finds contacts and neighbors. The **OptiX backend** uses NVIDIA's ray-tracing cores for physics search. The **CUDA grid** runs that search on the GPU's general-purpose cores.
 
-![The OOPS viewer showing a blue dam-break wave carrying orange gravel](docs/assets/mixed-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="img/mixed_scene.gif" width="1000" alt="Granular-Fluid Mixed Scene"><br>
+      </td>
+    </tr>
+  </table>
+</div>
 
 *Demo video here*
 
@@ -144,7 +152,18 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 ### PBF Fluid
 
-![PBF Fluid tab showing a dam-break scene with fluid solver controls](docs/assets/fluid-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="40%">
+        <img src="docs/assets/fluid-tab.png" width="100%" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
+      </td>
+      <td align="center" width="60%">
+        <img src="img/pbf_scene.gif" width="100%" alt="Position Based Fluids dam break">
+      </td>
+    </tr>
+  </table>
+</div>
 
 Use **Apply fluid scene** or **Reset** to run these settings.
 
