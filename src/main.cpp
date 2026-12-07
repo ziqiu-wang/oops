@@ -455,8 +455,8 @@ int main(int argc, char **argv)
                     restart(particles, next);
                     if (!grains.empty()) {
                         simulation.setGravel(grains, panel.lockGravel);
-                        panel.view = int(View::Preview);
-                        simulation.view = View::Preview;
+                        //panel.view = int(View::Preview);
+                        //simulation.view = View::Preview;
                     }
                 };
                 // -----
