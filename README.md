@@ -184,6 +184,7 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 | **View** | **Path traced** traces light paths for material effects. **Stable Preview** uses fixed samples and simple lighting for interactive viewing. **Particle speed** colors slower particles blue and faster ones orange-red. **Contact state** colors grains blue when they carry a contact load, orange if any contact is sliding, and gray otherwise. |
 | **Samples** | Sets samples per pixel. More samples can reduce jagged edges or noise and increase rendering time. |
 | **Show boundaries** | Shows or hides the drawn container guides. Use **Walls** to change which surfaces participate in physics. |
+| **OptiX Denoiser** | Cleans up noise in the **Path traced** view using NVIDIA's AI denoiser, so fewer samples per pixel give a smoother image. It has no effect in the other views. |
 
 Use **Path traced** to edit the **Custom Material** controls.
 
@@ -196,6 +197,16 @@ Use **Path traced** to edit the **Custom Material** controls.
 | **Base color** | Sets the main surface color. |
 | **Absorption** | Controls how quickly each color channel fades as light travels through the particle. Longer paths absorb more light. |
 | **Per-grain variation** | Varies the brightness of the base color from particle to particle. |
+
+In fluid scenes, the **Water** section builds a smooth liquid surface from the particles. Select **Path traced** or **Stable Preview** to see it. In the other views the particles are drawn directly. **Water Material** has the same controls as Custom Material, applied to the liquid.
+
+| Water control | What it changes |
+| --- | --- |
+| **Liquid surface** | Draws the reconstructed surface instead of individual particles. |
+| **Resolution** | Number of grid cells along the longest side of the fluid, from 32 to 256. Higher values capture finer detail and take longer to build. |
+| **Smoothness** | How far each particle's influence reaches, as a multiple of particle spacing. Higher values give a smoother, blobbier surface. |
+| **Thickness** | Pushes the surface outward from the weighted particle centers, as a multiple of particle spacing. Higher values give a fuller surface. |
+| **Triangles / ms** | Size of the current mesh and the time taken to rebuild it. |
 
 ### Mesh obstacles
 
@@ -290,6 +301,30 @@ flowchart LR
 The two solvers share a timestep interval. The granular solver divides it into smaller substeps while the fluid solver takes one step. We save the grain positions before they move, then compare their motion with the predicted fluid paths. This swept check can catch hits between the start and end of the interval. After each density pass, we also push fluid particle centers out of overlapping grains. We cap the extra clearance at 20% of the grain radius to limit competing corrections around closely packed grains.
 
 At the end of the fluid step, closing contacts exchange equal-and-opposite impulses along the contact normal. The changed gravel velocities feed into the next granular substeps. Locked gravel acts as a fixed boundary. The selected backend handles searches within each material, and a separate CUDA pass scans fluid–grain pairs for coupling.
+
+### Rendering the liquid surface
+
+Drawing thousands of separate spheres looks like beads, not water. When **Liquid surface** is on, we rebuild a triangle mesh from the fluid particles and render that instead.
+
+```mermaid
+flowchart LR
+    A["Fluid particles"] --> B["Splat weights onto a grid"]
+    B --> C["Signed distance field"]
+    C --> D["Blur"]
+    D --> E["Extract triangles"]
+    E --> F["OptiX renders the mesh"]
+    F --> G["Optional denoise"]
+```
+
+**Distance field.** We follow the surface reconstruction in [Zhu and Bridson's sand-as-fluid paper](https://www.cs.ubc.ca/~rbridson/docs/zhu-siggraph05-sandfluid.pdf). Each particle adds a smooth weight to the grid nodes within its support radius (**Smoothness** × spacing). At each node we divide the weighted sum of particle positions by the total weight to get a local average center. The field value is the node's distance to that center minus a radius (**Thickness** × spacing), so negative values are inside the liquid. Nodes with no nearby particles get a fixed outside value. Averaging positions this way avoids the bumpy look of simply summing spheres. A light blur pass smooths what is left.
+
+**Triangle extraction.** Each grid cell that the zero level crosses produces triangles. Each cell is split into six tetrahedra (marching tetrahedra, a variant of marching cubes that needs no lookup table), and vertices are placed where the field crosses zero along cell edges. Normals come from the field's gradient, so shading stays smooth. One GPU thread handles each cell, and the triangle buffers grow if a frame produces more than expected.
+
+**Rendering.** The mesh is added to the OptiX scene as triangle geometry with a water shader that uses the **Water Material** settings plus color absorption. We scale absorption by the container width so a large tank and a small tank look similar. The mesh is rebuilt only when the particles have moved or a surface setting has changed.
+
+### OptiX denoiser
+
+Path tracing at low sample counts is fast but noisy. With **OptiX Denoiser** on, the Path traced view writes its raw colors and surface normals to separate buffers and runs NVIDIA's AI denoiser on them. The result is converted to 8-bit pixels for display. This lets you keep **Samples** low for interactive use without a grainy image. The denoiser is created on first use and set up again whenever the viewport size changes.
 
 ## Performance and validation
 
@@ -427,3 +462,5 @@ The OOPS fused baseline took about **24% less time** than the original Windows p
 - Akinci et al., *Versatile Rigid-Fluid Coupling for Incompressible SPH*, SIGGRAPH 2012. [Paper and project](https://cgl.ethz.ch/publications/papers/paperSol12.php)
 - LAMMPS. [Granular contact models](https://docs.lammps.org/pair_granular.html) · [Tangential models](https://docs.lammps.org/granular_tangential_models.html) · [Rolling models](https://docs.lammps.org/granular_rolling_models.html)
 - NVIDIA. [OptiX programming guide](https://raytracing-docs.nvidia.com/optix8/guide/optix_guide.241022.LTR.pdf) · [OWL OptiX wrapper](https://github.com/NVIDIA/OWL)
+- Zhu and Bridson, *Animating Sand as a Fluid*, SIGGRAPH 2005. [Paper](https://www.cs.ubc.ca/~rbridson/docs/zhu-siggraph05-sandfluid.pdf)
+- NVIDIA. [OptiX programming guide: AI-accelerated denoiser](https://raytracing-docs.nvidia.com/optix8/guide/optix_guide.241022.LTR.pdf)
