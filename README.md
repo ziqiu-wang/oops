@@ -441,6 +441,40 @@ These runs used **Stable Preview**, **one sample**, and the normal 800×600 wind
 
 The default mixed case advances just **8 ms per frame** and takes **80 gravel substeps** to get there. Even at 59 FPS with grid, it advances less than half a simulated second per wall-clock second. The last row advances **36 ms per frame** with **36 gravel substeps**, so both backends keep pace in that preview. Bigger fluid steps and fewer density iterations can increase compression. Check the timestep again when grain size, stiffness, or resolution changes.
 
+### Liquid surface and mesh obstacles
+
+We measured these separately on an **RTX 2060 (6 GB)** with driver 616.92, CUDA 13.4, and a Release build. Each value averages 20 rendered frames or 300 solver steps from a single run.
+
+#### Surface reconstruction
+
+Surface build time per frame in a PBF dam break after 150 steps. The build covers splatting, the distance field, triangle extraction, copying the mesh into OptiX, and building its BVH.
+
+| Fluid particles | Resolution 64 | Resolution 128 (default) | Resolution 256 |
+| --- | ---: | ---: | ---: |
+| 4,096 | 1.9 ms (71K triangles) | 9.0 ms (296K) | 24.1 ms (531K) |
+| 16,384 | 2.5 ms (95K) | 12.2 ms (401K) | 29.4 ms (724K) |
+| 65,536 | 2.5 ms (83K) | 13.0 ms (505K) | 66.5 ms (993K) |
+
+Resolution matters much more than particle count. The grid spans the fluid's bounding box, so the cost follows how many grid cells the surface crosses. At 64 the build stays near **2–2.5 ms** at every size we tried, and at the default 128 it takes about **9–13 ms**. The surface is only rebuilt when the particles move or a surface setting changes, so a paused scene does not pay this cost.
+
+#### Render cost with the surface
+
+16,384 fluid particles, resolution 128, 1280×720, one sample per pixel.
+
+| View | Total render | Surface build | Drawing |
+| --- | ---: | ---: | ---: |
+| Stable Preview, particles | 7.3 ms | — | 7.3 ms |
+| Stable Preview, liquid surface | 13.4 ms | 11.2 ms | 2.2 ms |
+| Path traced, particles | 41.2 ms | — | 41.2 ms |
+| Path traced, liquid surface | 10.2 ms | 7.2 ms | 3.0 ms |
+| Path traced, liquid surface + denoiser | 29.3 ms | 7.4 ms | 22.0 ms |
+
+In **Stable Preview**, the surface adds about **6 ms** per frame, almost all of it rebuilding the mesh. Drawing the triangles is cheaper than drawing 16,384 spheres. In **Path traced**, the surface is about **4× cheaper** than drawing particles. RT cores intersect triangles in hardware, while each particle sphere runs a software intersection program at every bounce. The **OptiX Denoiser** added about **19 ms** per frame at 1280×720 on this GPU.
+
+#### Mesh obstacles
+
+Collision stays cheap during the simulation: in a 16,384-grain history-friction column, the built-in presets added about **15–25%** to a solver step and a 180,000-triangle mesh added about **56%**, because each grain only checks the triangles in its own grid cell. The slow part is **Apply scene** with a detailed mesh. The spawn check tests every new grain against every triangle on the CPU, so generating ~14,000 grains took about **6 s** next to a 20,000-triangle mesh and about **54 s** next to 180,000 triangles.
+
 ### Comparison with original Mochi (OptiX)
 
 ![Original Mochi and OOPS evaluated at the same simulated time and replayed with the original renderer](docs/assets/mochi-comparison.png)
