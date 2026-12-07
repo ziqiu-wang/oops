@@ -14,8 +14,6 @@ Drop a pile of gravel, release a column of water-like fluid, or send the wave in
   </table>
 </div>
 
-*Demo video here*
-
 ## Why build it?
 
 We wanted to build a simulation tool where the user can customize particle materials and experiment with various scene settings. You can rerun the same scene with different grain sizes, sliding friction, or rolling resistance and see how the pile spreads. Change fluid spacing, smoothing, or wall drag and see what happens to the wave. You can also tune the fluid and gravel independently in a mixed scene. The path-traced view also has controls for color, roughness, and transparency.
