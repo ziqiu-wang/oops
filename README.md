@@ -197,6 +197,7 @@ Use **Apply fluid scene** or **Reset** to run these settings.
 
 ### Granular + Fluid
 
+
 The **Fluid (PBF)** controls work as described above. **Gravel (history friction)** also has the granular restitution, sliding friction, and rolling controls. Use **Apply interaction scene** or **Reset** to apply both sets of settings.
 
 | Gravel control | What it changes |
@@ -207,7 +208,20 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 | **Max gravel timestep (s)** | Caps the size of a gravel substep. The solver divides each fluid step into equal gravel substeps at or below this cap and shows the actual count and size under **Active gravel**. |
 | **Grain stiffness (N/m)** | Sets how strongly overlapping grains push apart. Stiffer grains overlap less under the same load and generally need smaller substeps. |
 
-![A matched comparison of water hitting locked gravel and carrying freely moving gravel](docs/assets/gravel-comparison.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="img/locked_gravel.gif" width="100%" alt="Mixed scene with locked gravel">
+        <sub>Mixed Scene with Locked Gravel</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/mixed_scene.gif" width="100%" alt="Mixed scene with loose gravel">
+        <sub>Mixed Scene with Loose Gravel</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 *Same initial state and camera at 0.64 s of simulated time. The locked bed deflects the wave. Free gravel is carried across the box.*
 
