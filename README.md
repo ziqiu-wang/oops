@@ -302,6 +302,10 @@ The two solvers share a timestep interval. The granular solver divides it into s
 
 At the end of the fluid step, closing contacts exchange equal-and-opposite impulses along the contact normal. The changed gravel velocities feed into the next granular substeps. Locked gravel acts as a fixed boundary. The selected backend handles searches within each material, and a separate CUDA pass scans fluid–grain pairs for coupling.
 
+### Mesh obstacles
+
+Meshes are loaded from OBJ files with tinyobjloader or generated as built-in shapes, then scaled, rotated, and placed in the scene. For collisions, we build a uniform grid over the triangles on the CPU whenever a mesh changes, padding each triangle by the largest grain radius so a grain only needs to check the triangles in its own cell. On the GPU, one thread per grain finds the closest point on each nearby triangle, merges contacts with nearly identical normals so a grain on a shared edge isn't pushed twice, and applies the same contact model used for the container walls. For drawing, the meshes are triangle geometry in the render scene, so they hide the particles and container guides behind them correctly. When a granular scene is generated, positions that would overlap a mesh are skipped, so grains never start inside an obstacle.
+
 ### Rendering the liquid surface
 
 Drawing thousands of separate spheres looks like beads, not water. When **Liquid surface** is on, we rebuild a triangle mesh from the fluid particles and render that instead.
@@ -318,9 +322,9 @@ flowchart LR
 
 **Distance field.** We follow the surface reconstruction in [Zhu and Bridson's sand-as-fluid paper](https://www.cs.ubc.ca/~rbridson/docs/zhu-siggraph05-sandfluid.pdf). Each particle adds a smooth weight to the grid nodes within its support radius (**Smoothness** × spacing). At each node we divide the weighted sum of particle positions by the total weight to get a local average center. The field value is the node's distance to that center minus a radius (**Thickness** × spacing), so negative values are inside the liquid. Nodes with no nearby particles get a fixed outside value. Averaging positions this way avoids the bumpy look of simply summing spheres. A light blur pass smooths what is left.
 
-**Triangle extraction.** Each grid cell that the zero level crosses produces triangles. Each cell is split into six tetrahedra (marching tetrahedra, a variant of marching cubes that needs no lookup table), and vertices are placed where the field crosses zero along cell edges. Normals come from the field's gradient, so shading stays smooth. One GPU thread handles each cell, and the triangle buffers grow if a frame produces more than expected.
+**Triangle extraction.** Each grid cell that the zero level crosses produces triangles. Each cell is split into six tetrahedra ([marching tetrahedra](https://paulbourke.net/geometry/polygonise/), a variant of marching cubes that needs no lookup table), and vertices are placed where the field crosses zero along cell edges. Normals come from the field's gradient, so shading stays smooth. One GPU thread handles each cell, and the triangle buffers grow if a frame produces more than expected.
 
-**Rendering.** The mesh is added to the OptiX scene as triangle geometry with a water shader that uses the **Water Material** settings plus color absorption. We scale absorption by the container width so a large tank and a small tank look similar. The mesh is rebuilt only when the particles have moved or a surface setting has changed.
+**Rendering.** The mesh is added to the OptiX scene as triangle geometry. In **Path traced**, it uses the same material model as the grains with the separate **Water Material** settings, so transmission, IOR, roughness, and absorption control how light refracts through and is tinted by the liquid. **Stable Preview** shows the surface as an opaque shape in the water's base color. The mesh is rebuilt only when the particles have moved or a surface setting has changed.
 
 ### OptiX denoiser
 
@@ -463,4 +467,8 @@ The OOPS fused baseline took about **24% less time** than the original Windows p
 - LAMMPS. [Granular contact models](https://docs.lammps.org/pair_granular.html) · [Tangential models](https://docs.lammps.org/granular_tangential_models.html) · [Rolling models](https://docs.lammps.org/granular_rolling_models.html)
 - NVIDIA. [OptiX programming guide](https://raytracing-docs.nvidia.com/optix8/guide/optix_guide.241022.LTR.pdf) · [OWL OptiX wrapper](https://github.com/NVIDIA/OWL)
 - Zhu and Bridson, *Animating Sand as a Fluid*, SIGGRAPH 2005. [Paper](https://www.cs.ubc.ca/~rbridson/docs/zhu-siggraph05-sandfluid.pdf)
+- Lorensen and Cline, *Marching Cubes: A High Resolution 3D Surface Construction Algorithm*, SIGGRAPH 1987.
+- Doi and Koide, *An Efficient Method of Triangulating Equi-Valued Surfaces by Using Tetrahedral Cells*, IEICE Transactions, 1991.
+- Bourke, *Polygonising a Scalar Field*. [Marching cubes and marching tetrahedra](https://paulbourke.net/geometry/polygonise/)
 - NVIDIA. [OptiX programming guide: AI-accelerated denoiser](https://raytracing-docs.nvidia.com/optix8/guide/optix_guide.241022.LTR.pdf)
+- tinyobjloader. [Wavefront OBJ loader](https://github.com/tinyobjloader/tinyobjloader)
