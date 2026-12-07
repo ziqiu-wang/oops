@@ -25,7 +25,7 @@ namespace oops
     }
 
     Simulation::Simulation(const std::vector<Particle> &particles, Settings configuration,
-                           Response mode, unsigned capacity)
+                           Response mode, unsigned capacity, NeighborSearch search)
         : settings(configuration), response(mode), forces_(particles.size()),
           oldAccelerations_(particles.size())
     {
@@ -35,6 +35,7 @@ namespace oops
         forces_.clear();
         oldAccelerations_.clear();
         backend_ = std::make_unique<OptixBackend>(particles_.data(), int(particles.size()), capacity);
+        if (search == NeighborSearch::Grid) grid_ = std::make_unique<GridSearch>();
         if (settings.physics != Physics::Mochi) upload(particles);
     }
 
@@ -101,7 +102,8 @@ namespace oops
         granular.physics = Physics::History;
         gravelSubsteps_ = std::max(1, int(std::ceil(double(settings.fluid.dt) / settings.dt - 1.e-5)));
         granular.dt = settings.fluid.dt / gravelSubsteps_;
-        auto next = std::make_unique<Simulation>(grains, granular);
+        auto next = std::make_unique<Simulation>(grains, granular, Response::Contacts, 0,
+            grid_ ? NeighborSearch::Grid : NeighborSearch::Optix);
         backend_->setRenderParticles(nullptr, 0);
         gravel_ = std::move(next);
         gravelLocked_ = locked;
@@ -114,8 +116,30 @@ namespace oops
         return gravel_ ? gravel_->particles() : std::vector<Particle>{};
     }
 
+    void Simulation::setNeighborSearch(NeighborSearch search)
+    {
+        if (search == neighborSearch()) return;
+        cudaCheck(cudaDeviceSynchronize());
+        if (search == NeighborSearch::Grid)
+            grid_ = std::make_unique<GridSearch>();
+        else
+            grid_.reset();
+        adaptiveBvh_ = false;
+        bvhOptimizer_ = bvhOptimizer{};
+        if (fluid_) {
+            fluid_->invalidateNeighbors();
+        } else if (!grid_ && hasGranularContacts(settings.physics)) {
+            // The grid can advance positions without updating the OptiX tree.
+            backend_->waitForCuda();
+            backend_->update(false);
+            renderDirty_ = false;
+        }
+        if (gravel_) gravel_->setNeighborSearch(search);
+    }
+
     void Simulation::step(int rebuildEvery)
     {
+        if (usesGridSearch()) rebuildEvery = 0;
         if (fluid_) {
             ++steps;
             if (gravel_) {
@@ -135,9 +159,9 @@ namespace oops
                 }
             }
             fluid_->step(particles_.data(), settings, *backend_, rebuildEvery > 0 && steps % rebuildEvery == 0,
-                         profile, timings, gravel_ ? &coupling_ : nullptr);
+                         profile, timings, gravel_ ? &coupling_ : nullptr, grid_.get());
             if (gravel_ && !gravelLocked_) gravel_->forcesReady_ = false;
-            fluidRenderDirty_ = true;
+            renderDirty_ = true;
             surfaceDirty_ = true;
             return;
         }
@@ -149,8 +173,11 @@ namespace oops
             syncIf(profile);
             timings.integrate += elapsed(start);
             ++steps;
-            backend_->waitForCuda();
-            updateAccel(rebuildEvery);
+            if (grid_) {
+                renderDirty_ = true;
+            } else {
+                updateAccel(rebuildEvery);
+            }
             granularForces(true);
             reportBvhCosts();
             start = Clock::now();
@@ -175,13 +202,14 @@ namespace oops
     {
         adaptiveBvh_ = rebuildEvery < 0;
         lastRebuilt_ = adaptiveBvh_ ? bvhOptimizer_.rebuild() : rebuildEvery > 0 && steps % rebuildEvery == 0;
+        backend_->waitForCuda();
         auto start = Clock::now();
         if (adaptiveBvh_)
-            accelGpu_.begin(backend_->defaultStream());
+            accelGpu_.begin(backend_->launchStream());
         backend_->update(lastRebuilt_);
         if (adaptiveBvh_)
         {
-            accelGpu_.end(backend_->defaultStream());
+            accelGpu_.end(backend_->launchStream());
             lastAccelMs_ = accelGpu_.elapsedTime();
             timings.bvh += lastAccelMs_;
         }
@@ -220,7 +248,7 @@ namespace oops
             fluid_.reset();
             backend_->setNeighborRadius(0.f);
         }
-        fluidRenderDirty_ = false;
+        renderDirty_ = false;
         surfaceDirty_ = true;
         fluidSpacing_ = settings.fluid.spacing > 0.f ? settings.fluid.spacing : std::cbrt(particles[0].mass / settings.fluid.restDensity);
         particles_.upload(particles);
@@ -243,6 +271,14 @@ namespace oops
             torques_.clear();
             contactFlags_.clear();
             wallHistory_.clear();
+            float largestRadius = 0.f;
+            double radiusSum = 0.;
+            for (const auto& particle : particles) {
+                largestRadius = std::max(largestRadius, particle.radius);
+                radiusSum += particle.radius;
+            }
+            // Use the usual grain diameter without giving large grains a huge stencil.
+            grainCellWidth_ = std::max(largestRadius, float(2. * radiusSum / particles.size()));
         }
         backend_->waitForCuda();
         backend_->update(true);
@@ -275,13 +311,21 @@ namespace oops
     std::vector<Contact> Simulation::contacts()
     {
         if (fluid_) return {};
+        if (grid_ && hasGranularContacts(settings.physics)) {
+            int count = int(particles_.size());
+            grid_->build(particles_.data(), count, grainCellWidth_);
+            unsigned found = grid_->findPairs(particles_.data(), count, 0.f, settings.strictUpstream);
+            auto pairs = grid_->pairs().download(found);
+            std::sort(pairs.begin(), pairs.end());
+            return pairs;
+        }
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         backend_->findContacts(settings);
         return backend_->contacts();
     }
 
     bool Simulation::validateFluidNeighbors() {
-        return fluid_->validateNeighbors(particles_.data(), *backend_);
+        return fluid_->validateNeighbors(particles_.data(), *backend_, grid_.get());
     }
 
     OrbitCamera Simulation::defaultCamera() const
@@ -301,10 +345,10 @@ namespace oops
         backend_->setMaterial(material);
         backend_->setWaterMaterial(waterMaterial);
         updateSurface(display);
-        if (settings.physics != Physics::Mochi) backend_->waitForCuda();
-        if (fluidRenderDirty_) {
+        backend_->waitForCuda();
+        if (renderDirty_) {
             backend_->update(false);
-            fluidRenderDirty_ = false;
+            renderDirty_ = false;
         }
     }
 
@@ -348,15 +392,23 @@ namespace oops
         int count = int(particles_.size());
         resetGranular(particles_.data(), forces_.data(), torques_.data(), contactFlags_.data(),
                       count, settings.gravity);
-        backend_->waitForCuda();
+        if (grid_) {
+            syncIf(profile);
+            auto start = Clock::now();
+            grid_->build(particles_.data(), count, grainCellWidth_);
+            syncIf(profile);
+            timings.accel += elapsed(start);
+        }
         auto start = Clock::now();
         beginQueryTimer();
-        unsigned pairs = backend_->findContacts(settings);
+        unsigned pairs = grid_ ? grid_->findPairs(particles_.data(), count, 0.f, settings.strictUpstream)
+                               : backend_->findContacts(settings);
         endQueryTimer();
         timings.query += elapsed(start);
         start = Clock::now();
         history_.apply(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
-                       contactFlags_.data(), backend_->deviceContacts(), pairs, settings, advance);
+                       contactFlags_.data(), grid_ ? grid_->pairs().data() : backend_->deviceContacts(),
+                       pairs, settings, advance);
         applyWalls(particles_.data(), omega_.data(), forces_.data(), torques_.data(),
                    contactFlags_.data(), wallHistory_.data(), count, settings, advance);
         meshes_.apply(particles_.data(), omega_.data(), forces_.data(), torques_.data(), contactFlags_.data(), count, settings);

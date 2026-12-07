@@ -21,6 +21,7 @@ struct Contact {
 };
 
 enum class Physics { Mochi, Normal, NoHistory, History, Fluid };
+enum class NeighborSearch { Optix, Grid };
 enum class View { Path, Preview, Speed, Contacts };
 
 inline __both__ bool hasGranularContacts(Physics physics) {

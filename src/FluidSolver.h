@@ -7,6 +7,7 @@ namespace oops {
 
 class OptixBackend;
 class FluidGrains;
+class GridSearch;
 FluidKernel makeFluidKernel(const Particle& particle, const Settings& settings);
 
 struct FluidSample { float densityRatio; unsigned neighbors; };
@@ -16,13 +17,14 @@ class FluidSolver {
 public:
     FluidSolver(const std::vector<Particle>& initial, const Settings& settings, OptixBackend& backend);
     void step(Particle* particles, const Settings& settings, OptixBackend& backend,
-              bool rebuild, bool profile, Timings& timings, FluidGrains* grains = nullptr);
+              bool rebuild, bool profile, Timings& timings, FluidGrains* grains, GridSearch* grid);
     void diagnostics(Diagnostics& result) const;
-    bool validateNeighbors(Particle* particles, OptixBackend& backend);
+    bool validateNeighbors(Particle* particles, OptixBackend& backend, GridSearch* grid);
+    void invalidateNeighbors() { neighborsValid_ = false; }
 
 private:
     void refreshNeighbors(Particle* particles, OptixBackend& backend, bool rebuild,
-                          bool profile, Timings& timings);
+                          bool profile, Timings& timings, GridSearch* grid);
     bool needsNeighbors(Particle* particles);
 
     int count_;
@@ -30,6 +32,7 @@ private:
     FluidWalls walls_{};
     float particleVolume_, margin_;
     unsigned builds_ = 0;
+    bool neighborsValid_ = false;
     size_t pairCount_ = 0;
     DeviceBuffer<float> wallVolumes_, lambda_;
     DeviceBuffer<Vec3> velocityOrigins_, referencePositions_, velocities_;

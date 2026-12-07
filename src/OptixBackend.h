@@ -16,7 +16,7 @@ public:
     OptixBackend& operator=(const OptixBackend&) = delete;
 
     void update(bool rebuild);
-    void waitForCuda(); // Order default-stream physics before OWL's two streams.
+    void waitForCuda(); // Order default-stream physics before OptiX updates and queries.
     void setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries);
     void setMaterial(const Material& material);
     void setWaterMaterial(const Material& material);
@@ -37,15 +37,11 @@ public:
     void setFluidSurface(const Vec3* vertices, const Vec3* normals, int triangles);
     void setWater(const Water& water, bool active);
 
-    // stream for gpu timer measuring bvh rebuild and refit 
-    cudaStream_t defaultStream() const { return nullptr; }
-
-    // stream for query and render launches 
+    // Stream for BVH updates, physics queries, and rendering.
     cudaStream_t launchStream() const;
 
 private:
     unsigned findPairs();
-    void rebuildRenderWorld();
     struct Impl;
     std::unique_ptr<Impl> impl_;
     DeviceBuffer<Contact> contacts_;

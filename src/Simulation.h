@@ -9,6 +9,7 @@
 #include "bvhOptimizer.h"
 #include "MeshCollider.h"
 #include "FluidSurface.h"
+#include "GridSearch.h"
 #include <memory>
 
 namespace oops {
@@ -16,13 +17,17 @@ namespace oops {
 class Simulation {
 public:
     Simulation(const std::vector<Particle>& particles, Settings settings = {},
-               Response response = Response::Contacts, unsigned contactCapacity = 0);
+               Response response = Response::Contacts, unsigned contactCapacity = 0,
+               NeighborSearch search = NeighborSearch::Optix);
     void computeForces();
     void step(int rebuildEvery = 0); // 0 = refit only, N = rebuild every N steps, -1 = adaptive granular BVH
     void upload(const std::vector<Particle>& particles); // Same count; resets dynamics.
     void resize(const std::vector<Particle>& particles); // any count, resets dynamics
     void setGravel(const std::vector<Particle>& grains, bool locked);
     bool hasGravel() const { return gravel_ != nullptr; }
+    NeighborSearch neighborSearch() const { return grid_ ? NeighborSearch::Grid : NeighborSearch::Optix; }
+    bool usesGridSearch() const { return grid_ && settings.physics != Physics::Mochi; }
+    void setNeighborSearch(NeighborSearch search);
     int gravelSubsteps() const { return hasGravel() && !gravelLocked_ ? gravelSubsteps_ : 0; }
     std::vector<Particle> gravelParticles() const;
     size_t particleCount() const { return particles_.size(); }
@@ -67,7 +72,9 @@ private:
     DeviceBuffer<ContactState> wallHistory_;
     ContactHistory history_;
     bool forcesReady_ = false;
-    bool fluidRenderDirty_ = false;
+    bool renderDirty_ = false;
+    std::unique_ptr<GridSearch> grid_;
+    float grainCellWidth_ = 0.f;
     std::unique_ptr<FluidSolver> fluid_;
     std::unique_ptr<Simulation> gravel_;
     FluidGrains coupling_;

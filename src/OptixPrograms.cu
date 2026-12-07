@@ -7,19 +7,6 @@ using namespace oops;
 
 DECLARE_OPTIX_LAUNCH_PARAMS(LaunchData)
 
-OPTIX_BOUNDS_PROGRAM(proxyBounds)(const void* data, owl::box3f& bounds, int id) {
-    const auto& geometry = *static_cast<const GeometryData*>(data);
-    Particle p = geometry.particles[id];
-    float radius = fmaxf(2.f * p.radius, geometry.neighborRadius);
-    Vec3 lower = p.position - radius;
-    Vec3 upper = p.position + radius;
-    for (int axis = 0; axis < 3; ++axis) {
-        lower[axis] = nextafterf(lower[axis], -CUDART_INF_F);
-        upper[axis] = nextafterf(upper[axis], CUDART_INF_F);
-    }
-    bounds = owl::box3f(lower, upper);
-}
-
 __device__ void addForce(Vec3* destination, Vec3 force) {
     atomicAdd(&destination->x, force.x);
     atomicAdd(&destination->y, force.y);

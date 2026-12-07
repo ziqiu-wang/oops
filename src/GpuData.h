@@ -8,7 +8,6 @@ namespace oops {
 
 struct GeometryData {
     Particle* particles;
-    float neighborRadius;
     bool gravel;
 };
 
