@@ -108,20 +108,7 @@ Left-drag in the viewport to orbit, right-drag to pan, and scroll to zoom. Selec
 
 ### Granular
 
-<div align="center">
-  <table>
-    <tr>
-      <td align="center" width="50%">
-        <img src="img/granular_scene.gif" width="100%" alt="Granular scene with basic Mochi physics (no friction)">
-        <sub>Granular Scene with Basic Mochi Physics (No Friction)</sub>
-      </td>
-      <td align="center" width="50%">
-        <img src="img/granular_friction.gif" width="100%" alt="Granular scene with history friction">
-        <sub>Granular Scene with History Friction</sub>
-      </td>
-    </tr>
-  </table>
-</div>
+![granular img](docs/assets/granular-img.png)
 
 #### Granular material controls
 
@@ -167,20 +154,10 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 ### PBF Fluid
 
-<div align="center">
-  <table>
-    <tr>
-      <td align="center" width="40%">
-        <img src="docs/assets/fluid-tab.png" width="100%" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
-        <sub>Particle View</sub>
-      </td>
-      <td align="center" width="60%">
-        <img src="img/pbf_scene.gif" width="100%" alt="Position Based Fluids dam break">
-        <sub>With Surface Mesh Reconstruction and Water Rendering</sub>
-      </td>
-    </tr>
-  </table>
-</div>
+<p>
+<img height="250" src="docs/assets/fluid-tab.png" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
+<img height="250" src="img/pbf_scene.gif" alt="Position Based Fluids dam break">
+</p>
 
 Use **Apply fluid scene** or **Reset** to run these settings.
 
@@ -341,6 +318,21 @@ We write the particle boxes on the GPU and call OptiX directly to update the BVH
 **Refitting** refreshes the bounds while keeping the tree structure. A full **rebuild** can organize the tree better after substantial motion. The adaptive granular option measures update and query costs to decide when a rebuild is worth it. Fluid uses the neighbor cache to decide when it needs another search.
 
 ### Granular friction and rolling resistance
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="img/granular_scene.gif" width="100%" alt="Granular scene with basic Mochi physics (no friction)">
+        <sub>Granular Scene with Basic Mochi Physics (No Friction)</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/granular_friction.gif" width="100%" alt="Granular scene with history friction">
+        <sub>Granular Scene with History Friction</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 ```mermaid
 flowchart LR
