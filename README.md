@@ -368,6 +368,28 @@ flowchart LR
 
 ### OptiX denoiser
 
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="33%">
+        <img src="img/no_denoise.png" width="100%" alt="Path-traced render without denoising, 4 samples per pixel">
+        <br>
+        <sub><b>No denoise</b> – 4 samples</sub>
+      </td>
+      <td align="center" width="33%">
+        <img src="img/denoised.png" width="100%" alt="Path-traced render with the OptiX denoiser, 4 samples per pixel">
+        <br>
+        <sub><b>Denoised</b> – 4 samples</sub>
+      </td>
+      <td align="center" width="33%">
+        <img src="img/inc_samples.png" width="100%" alt="Path-traced render without denoising, 46 samples per pixel">
+        <br>
+        <sub><b>More samples</b> – 46 samples</sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
 Path tracing at low sample counts is fast but noisy. With **OptiX Denoiser** on, the Path traced view writes its raw colors and surface normals to separate buffers and runs NVIDIA's AI denoiser on them. The result is converted to 8-bit pixels for display. This lets you keep **Samples** low for interactive use without a grainy image, which is necessary for rendering in real-time. The denoiser is created on first use and set up again whenever the viewport size changes.
 
 ## Performance and validation
