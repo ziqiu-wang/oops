@@ -4,7 +4,15 @@
 
 Drop a pile of gravel, release a column of water-like fluid, or send the wave into the gravel and watch both move. You can build your own scenes, tune the materials, and choose how the GPU finds contacts and neighbors. The **OptiX backend** uses NVIDIA's ray-tracing cores for physics search. The **CUDA grid** runs that search on the GPU's general-purpose cores.
 
-![The OOPS viewer showing a blue dam-break wave carrying orange gravel](docs/assets/mixed-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="img/mixed_scene.gif" width="800" alt="Granular-Fluid Mixed Scene"><br>
+      </td>
+    </tr>
+  </table>
+</div>
 
 *Demo video here*
 
@@ -100,7 +108,20 @@ Left-drag in the viewport to orbit, right-drag to pan, and scroll to zoom. Selec
 
 ### Granular
 
-![Granular tab with a granular column, friction settings, and playback controls](docs/assets/granular-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="img/granular_scene.gif" width="100%" alt="Granular scene with basic Mochi physics (no friction)">
+        <sub>Granular Scene with Basic Mochi Physics (No Friction)</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/granular_friction.gif" width="100%" alt="Granular scene with history friction">
+        <sub>Granular Scene with History Friction</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 #### Granular material controls
 
@@ -144,7 +165,20 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 ### PBF Fluid
 
-![PBF Fluid tab showing a dam-break scene with fluid solver controls](docs/assets/fluid-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="40%">
+        <img src="docs/assets/fluid-tab.png" width="100%" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
+        <sub>Particle View</sub>
+      </td>
+      <td align="center" width="60%">
+        <img src="img/pbf_scene.gif" width="100%" alt="Position Based Fluids dam break">
+        <sub>With Surface Mesh Reconstruction and Water Rendering</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 Use **Apply fluid scene** or **Reset** to run these settings.
 
@@ -163,6 +197,7 @@ Use **Apply fluid scene** or **Reset** to run these settings.
 
 ### Granular + Fluid
 
+
 The **Fluid (PBF)** controls work as described above. **Gravel (history friction)** also has the granular restitution, sliding friction, and rolling controls. Use **Apply interaction scene** or **Reset** to apply both sets of settings.
 
 | Gravel control | What it changes |
@@ -173,7 +208,20 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 | **Max gravel timestep (s)** | Caps the size of a gravel substep. The solver divides each fluid step into equal gravel substeps at or below this cap and shows the actual count and size under **Active gravel**. |
 | **Grain stiffness (N/m)** | Sets how strongly overlapping grains push apart. Stiffer grains overlap less under the same load and generally need smaller substeps. |
 
-![A matched comparison of water hitting locked gravel and carrying freely moving gravel](docs/assets/gravel-comparison.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="img/locked_gravel.gif" width="100%" alt="Mixed scene with locked gravel">
+        <sub>Mixed Scene with Locked Gravel</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/mixed_scene.gif" width="100%" alt="Mixed scene with loose gravel">
+        <sub>Mixed Scene with Loose Gravel</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 *Same initial state and camera at 0.64 s of simulated time. The locked bed deflects the wave. Free gravel is carried across the box.*
 
@@ -333,6 +381,28 @@ flowchart LR
 **Rendering.** The mesh is added to the OptiX scene as triangle geometry. In **Path traced**, it uses the same material model as the grains with the separate **Water Material** settings, so transmission, IOR, roughness, and absorption control how light refracts through and is tinted by the liquid. **Stable Preview** shows the surface as an opaque shape in the water's base color. The mesh is rebuilt only when the particles have moved or a surface setting has changed.
 
 ### OptiX denoiser
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="33%">
+        <img src="img/no_denoise.png" width="100%" alt="Path-traced render without denoising, 4 samples per pixel">
+        <br>
+        <sub><b>No denoise</b> – 4 samples</sub>
+      </td>
+      <td align="center" width="33%">
+        <img src="img/denoised.png" width="100%" alt="Path-traced render with the OptiX denoiser, 4 samples per pixel">
+        <br>
+        <sub><b>Denoised</b> – 4 samples</sub>
+      </td>
+      <td align="center" width="33%">
+        <img src="img/inc_samples.png" width="100%" alt="Path-traced render without denoising, 46 samples per pixel">
+        <br>
+        <sub><b>More samples</b> – 46 samples</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 Path tracing at low sample counts is fast but noisy. With **OptiX Denoiser** on, the Path traced view writes its raw colors and surface normals to separate buffers and runs NVIDIA's AI denoiser on them. The result is converted to 8-bit pixels for display. This lets you keep **Samples** low for interactive use without a grainy image, which is necessary for rendering in real-time. The denoiser is created on first use and set up again whenever the viewport size changes.
 
