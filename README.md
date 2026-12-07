@@ -151,6 +151,8 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 #### Granular scene builder
 
+![docs/assets/custom_scene.png](docs/assets/custom_scene.png)
+
 | Control | What it changes |
 | --- | --- |
 | **Preset** | Load and apply **Cube drop**, **Column collapse**, **Dam break**, **Two blocks**, or **Meteor**. Select a block in the list to edit it. |
@@ -236,6 +238,20 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 
 Use **Path traced** to edit the **Custom Material** controls.
 
+![custom material granular](docs/assets/custom_material.png)
+
+| Material control | What it changes |
+| --- | --- |
+| **Transmission** | Increases the share of light that can pass through a particle. It has the most visible effect on nonmetallic particles. |
+| **Metallic** | Shifts the surface from diffuse color toward colored, metal-like reflections. |
+| **Roughness** | Controls how sharp the reflections are. Lower values give sharper highlights and higher values make them blurrier. |
+| **IOR** | Index of refraction. Controls how much light reflects at the surface and how strongly transmitted light bends. |
+| **Base color** | Sets the main surface color. |
+| **Absorption** | Controls how quickly each color channel fades as light travels through the particle. Longer paths absorb more light. |
+| **Per-grain variation** | Varies the brightness of the base color from particle to particle. |
+
+In fluid scenes, the **Water** section builds a smooth liquid surface from the particles. Select **Path traced** or **Stable Preview** to see it. In the other views the particles are drawn directly. **Water Material** has the same controls as Custom Material, applied to the liquid.
+
 <div align="center">
   <table>
     <tr>
@@ -263,18 +279,6 @@ Use **Path traced** to edit the **Custom Material** controls.
   </table>
 </div>
 
-| Material control | What it changes |
-| --- | --- |
-| **Transmission** | Increases the share of light that can pass through a particle. It has the most visible effect on nonmetallic particles. |
-| **Metallic** | Shifts the surface from diffuse color toward colored, metal-like reflections. |
-| **Roughness** | Controls how sharp the reflections are. Lower values give sharper highlights and higher values make them blurrier. |
-| **IOR** | Index of refraction. Controls how much light reflects at the surface and how strongly transmitted light bends. |
-| **Base color** | Sets the main surface color. |
-| **Absorption** | Controls how quickly each color channel fades as light travels through the particle. Longer paths absorb more light. |
-| **Per-grain variation** | Varies the brightness of the base color from particle to particle. |
-
-In fluid scenes, the **Water** section builds a smooth liquid surface from the particles. Select **Path traced** or **Stable Preview** to see it. In the other views the particles are drawn directly. **Water Material** has the same controls as Custom Material, applied to the liquid.
-
 | Water control | What it changes |
 | --- | --- |
 | **Liquid surface** | Draws the reconstructed surface instead of individual particles. |
@@ -284,6 +288,11 @@ In fluid scenes, the **Water** section builds a smooth liquid surface from the p
 | **Triangles / ms** | Size of the current mesh and the time taken to rebuild it. |
 
 ### Mesh obstacles
+
+<p>
+<img height="250" src="docs/assets/custom_mesh.png" alt="Custom mesh obstacles in a granular scene">
+<img height="250" src="docs/assets/obj_loading.png" alt="A loaded OBJ mesh in the scene">
+</p>
 
 Meshes are visible in all modes. Grains, including gravel in mixed scenes, collide with them. The fluid uses the container and gravel as boundaries and passes through the mesh triangles.
 
