@@ -19,6 +19,8 @@ public:
     void waitForCuda(); // Order default-stream physics before OptiX updates and queries.
     void setView(View view, const unsigned* contactFlags, RenderBoundaries boundaries);
     void setMaterial(const Material& material);
+    void setWaterMaterial(const Material& material);
+    void setDenoise(bool denoise);
     unsigned findContacts(const Settings& settings);
     void setNeighborRadius(float radius);
     unsigned findNeighbors(float radius);
@@ -32,6 +34,9 @@ public:
     void setRenderParticles(Particle* particles, int count);
     void setMeshes(const std::vector<TriangleMesh>& meshes, const std::vector<Vec3>& colors);
 
+    void setFluidSurface(const Vec3* vertices, const Vec3* normals, int triangles);
+    void setWater(const Water& water, bool active);
+
     // Stream for BVH updates, physics queries, and rendering.
     cudaStream_t launchStream() const;
 
@@ -42,6 +47,9 @@ private:
     DeviceBuffer<Contact> contacts_;
     DeviceBuffer<unsigned> counter_{1};
     DeviceBuffer<uint32_t> pixels_;
+    DeviceBuffer<float4> noisyPixels_;
+    DeviceBuffer<float3> denoised_;
+    DeviceBuffer<Vec3> normal_;
     LaunchData launch_;
     int particleCount_;
     unsigned initialCapacity_;

@@ -63,6 +63,7 @@ struct SurfaceHit {
     bool found = false;
     bool inside = false;
     bool mesh = false;
+    bool fluid = false;
 };
 
 OPTIX_INTERSECT_PROGRAM(sphere)() {
@@ -124,6 +125,27 @@ OPTIX_CLOSEST_HIT_PROGRAM(meshSurface)() {
     hit.albedo = mesh.color;
     hit.found = true;
     hit.mesh = true;
+}
+
+OPTIX_CLOSEST_HIT_PROGRAM(fluidSurface)() {
+    auto& hit = owl::getPRD<SurfaceHit>();
+    const auto& fluid = owl::getProgramData<FluidGeomData>();
+    unsigned id = optixGetPrimitiveIndex();
+    float2 bary = optixGetTriangleBarycentrics();
+    Vec3 a = fluid.vertices[3 * id], b = fluid.vertices[3 * id + 1], c = fluid.vertices[3 * id + 2];
+    Vec3 n = normalize((1.f - bary.x - bary.y) * fluid.normals[3 * id] + bary.x * fluid.normals[3 * id + 1]
+                       + bary.y * fluid.normals[3 * id + 2]);
+    Vec3 geometric = normalize(cross(b - a, c - a));
+    if (dot(geometric, n) < 0.f) geometric = -geometric;
+    Vec3 direction = optixGetWorldRayDirection();
+    hit.t = optixGetRayTmax();
+    hit.position = Vec3(optixGetWorldRayOrigin()) + hit.t * direction;
+    hit.inside = dot(geometric, direction) > 0.f;
+    hit.normal = hit.inside ? -n : n;
+    if (dot(hit.normal, direction) > -1.e-3f) hit.normal = hit.inside ? -geometric : geometric;
+    hit.albedo = optixLaunchParams.waterMaterial.baseColor;
+    hit.found = true;
+    hit.fluid = true;
 }
 
 OPTIX_MISS_PROGRAM(sky)() { owl::getPRD<SurfaceHit>().found = false; }
@@ -322,9 +344,11 @@ OPTIX_RAYGEN_PROGRAM(image)() {
     auto size = optixGetLaunchDimensions();
     unsigned state = 1u + index.x + size.x * index.y;
     Vec3 color(0.f);
+    Vec3 normalSum(0.f);
     const float pixelAngle = 2.f * length(data.camera.up) / size.y;
     int grid = int(ceilf(sqrtf(float(data.samples))));
     const float diffuseWeight = (1.f - mat.transmission) * (1.f - mat.metallic);
+    
     for (int sample = 0; sample < data.samples; ++sample) {
         float sx = data.view == View::Path ? randomFloat(state) : (sample % grid + 0.5f) / grid;
         float sy = data.view == View::Path ? randomFloat(state) : (sample / grid + 0.5f) / grid;
@@ -348,13 +372,29 @@ OPTIX_RAYGEN_PROGRAM(image)() {
                 terminated = true;
                 break;
             }
-            if (bounce == 0) surfaceDepth = hit.t;
-            if (data.view != View::Path) {
+
+            if (bounce == 0) {
+                surfaceDepth = hit.t;
+                Vec3 camNormal(dot(hit.normal, normalize(data.camera.right)),
+                    dot(hit.normal, normalize(data.camera.up)),
+                    dot(hit.normal, normalize(data.camera.forward)));
+                normalSum += camNormal;
+            }
+
+            // if (hit.fluid) {
+            //     float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
+            //     sampleColor = throughput * light * Vec3(0.2f, 0.5f, 0.9f);
+            //     terminated = true;
+            //     break;
+            // }
+
+            if (data.view != View::Path) { 
                 float light = 0.25f + 0.75f * fmaxf(0.f, dot(hit.normal, normalize(Vec3(1.f, 2.f, 1.f))));
                 sampleColor = light * hit.albedo;
                 terminated = true;
                 break;
             }
+
             if (hit.mesh) {
                 // Obstacles have their own opaque color.
                 throughput *= hit.albedo;
@@ -364,13 +404,14 @@ OPTIX_RAYGEN_PROGRAM(image)() {
             }
 
             hitParticle = true;
+            const Material& m = hit.fluid ? data.waterMaterial : mat;
             // Attenuate by the distance traveled through the particle.
             if (hit.inside) {
-                throughput *= Vec3(expf(-mat.absorption.x * hit.t), expf(-mat.absorption.y * hit.t), expf(-mat.absorption.z * hit.t));
+                throughput *= Vec3(expf(-m.absorption.x * hit.t), expf(-m.absorption.y * hit.t), expf(-m.absorption.z * hit.t));
             }
 
             BsdfSample s;
-            if (!sampleMaterial(mat, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
+            if (!sampleMaterial(m, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
                 terminated = true;
                 break;
             }
@@ -387,6 +428,13 @@ OPTIX_RAYGEN_PROGRAM(image)() {
         color += sampleColor;
     }
     color /= float(data.samples);
+    if (data.denoise && data.view == View::Path) { // write raw colors to noisy buffer
+        int px = index.x + size.x * index.y;
+        data.noisyPixels[px] = make_float4(color.x, color.y, color.z, 1.f);
+        data.normal[px] = normalSum / float(data.samples);
+        return;
+    }
     color = Vec3(sqrtf(color.x), sqrtf(color.y), sqrtf(color.z));
-    data.pixels[index.x + size.x * index.y] = owl::make_rgba(color);
+    // write to image buffer
+    data.pixels[index.x + size.x * index.y] = owl::make_rgba(color); // packed 8-bit pixels
 }

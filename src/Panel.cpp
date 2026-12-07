@@ -23,8 +23,8 @@ namespace oops
             ImGui::End();
         }
 
-        void drawCustomMatSection(Material& material, bool pathTraced) {
-            ImGui::SeparatorText("Custom Material");
+        void drawCustomMatSection(Material& material, bool pathTraced, const char* title = "Custom Material") {
+            ImGui::SeparatorText(title);
             ImGui::BeginDisabled(!pathTraced);
             ImGui::PushItemWidth(-130.f);
 
@@ -40,6 +40,25 @@ namespace oops
             ImGui::PopItemWidth();
             ImGui::EndDisabled();
             if (!pathTraced) ImGui::TextDisabled("Select the Path traced view to use these");
+        }
+
+        void drawWaterSection(Simulation &simulation)
+        {
+            Water &w = simulation.water;
+            ImGui::PushID("water");
+            ImGui::SeparatorText("Water");
+            ImGui::Checkbox("Liquid surface", &w.surface);
+            ImGui::BeginDisabled(!w.surface);
+            ImGui::PushItemWidth(-130.f);
+            const ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+            ImGui::SliderInt("Resolution", &w.resolution, 32, 256, "%d", clamp);
+            ImGui::SliderFloat("Smoothness", &w.smoothing, 1.5f, 4.f, "%.2f", clamp);
+            ImGui::SliderFloat("Thickness", &w.thickness, 0.3f, 1.2f, "%.2f", clamp);
+            // ImGui::SliderInt("Blur passes", &w.blur, 0, 4, "%d", clamp);
+            ImGui::PopItemWidth();
+            ImGui::Text("%d triangles, %.1f ms", simulation.surfaceTriangles(), simulation.surfaceMs());
+            ImGui::EndDisabled();
+            ImGui::PopID();
         }
 
         const char *shapeNames[] = {"Box", "Sphere", "Cylinder"};
@@ -207,7 +226,6 @@ namespace oops
             };
             if (ImGui::BeginTabItem("Granular", nullptr, flags(SceneTab::Granular))) {
                 state.tab = SceneTab::Granular;
-                ImGui::SeparatorText("Material (apply with Reset)");
                 int physics = int(state.granular.physics);
                 ImGui::Combo("Physics", &physics, "Mochi baseline\0Normal only\0Velocity friction\0History friction\0");
                 state.granular.physics = Physics(physics);
@@ -421,8 +439,17 @@ namespace oops
         ImGui::Combo("View", &state.view, fluid ? "Path traced\0Stable preview\0Particle speed\0"
                                             : "Path traced\0Stable preview\0Particle speed\0Contact state\0");
         ImGui::SliderInt("Samples", &state.samples, 1, 64);
+        if (ImGui::Checkbox("OptiX Denoiser", &simulation.denoise)) {
+            simulation.toggleDenoise();
+        }
         ImGui::Checkbox("Show boundaries", &simulation.showBoundaries);
         drawCustomMatSection(simulation.material, state.view == int(View::Path));
+        if (fluid) {
+            drawWaterSection(simulation);
+            ImGui::PushID("waterMaterial");
+            drawCustomMatSection(simulation.waterMaterial, state.view == int(View::Path), "Water Material");
+            ImGui::PopID();
+        }
         if (state.view == 3)
             ImGui::TextWrapped("Blue: loaded contact; orange: sliding contact; gray: no loaded contact. Any sliding contact wins per grain.");
 

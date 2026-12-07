@@ -8,6 +8,7 @@
 #include "GpuTimer.h"
 #include "bvhOptimizer.h"
 #include "MeshCollider.h"
+#include "FluidSurface.h"
 #include "GridSearch.h"
 #include <memory>
 
@@ -46,14 +47,21 @@ public:
     View view = View::Path;
     bool showBoundaries = true;
     Material material;
+    Material waterMaterial{0.f, 0.02f, 1.f, 1.33f, Vec3(1.6f, 0.5f, 0.22f), 0.f, Vec3(0.35f, 0.6f, 0.9f)};
     void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
     const std::vector<TriangleMesh>& meshes() const { return meshList_; }
+    void toggleDenoise();
+
+    Water water;
+    int surfaceTriangles() const { return surfaceShown_ ? surface_.triangles() : 0; }
+    float surfaceMs() const { return surfaceMs_; }
 
     Settings settings;
     Response response;
     Timings timings;
     int steps = 0;
 
+    bool denoise = false;
     bool profile = false;
 
 private:
@@ -89,6 +97,12 @@ private:
     MeshCollider meshes_;
     std::vector<TriangleMesh> meshList_;
     void refreshMeshes();
+
+    FluidSurface surface_;
+    Water builtWater_;
+    float fluidSpacing_ = 0.f, surfaceMs_ = 0.f;
+    bool surfaceDirty_ = true, surfaceShown_ = false;
+    void updateSurface(View display);
 
 };
 

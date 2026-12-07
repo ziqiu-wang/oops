@@ -1,11 +1,14 @@
 #include "OptixBackend.h"
 #include "Granular.h"
+#include "Denoise.h"
 #include "OptixBuildKernels.h"
 #include <cuda.h>
 #include <optix_function_table_definition.h>
 #include <optix_stubs.h>
 #include <owl/owl.h>
 #include <algorithm>
+// #include <optix_stubs.h>
+// #include <optix_function_table_definition.h>
 
 extern "C" char OptixPrograms_ptx[];
 
@@ -103,7 +106,12 @@ struct OptixBackend::Impl {
     OptixDeviceContext optixContext;
     OWLGroup geometryGroup;
     OWLGeom geometry;
-    OWLGeomType particleType, meshType;
+    OWLGeomType particleType, meshType, fluidType;
+    OWLGeom fluid = nullptr;
+    OWLGroup fluidGroup = nullptr;
+    OWLBuffer fluidVertices = nullptr, fluidIndices = nullptr;
+    size_t fluidCapacity = 0;
+    const Vec3* fluidNormals = nullptr;
     OWLGroup meshGroup = nullptr;
     OWLGeom gravel = nullptr;
     OWLGroup gravelGroup = nullptr;
@@ -118,6 +126,10 @@ struct OptixBackend::Impl {
     ParticleTree particleTree;
     std::unique_ptr<ParticleTree> gravelTree;
     InstanceTree physicsWorld, renderWorld;
+    OptixDenoiser denoiser = nullptr;
+    int dnWidth = 0, dnHeight = 0;
+    CUdeviceptr denoiserState = 0, scratch = 0;
+    size_t denoiserStateBytes = 0, scratchBytes = 0;
 
     Impl(Particle* particles, int count) {
         static const OptixResult initialized = optixInit();
@@ -136,6 +148,13 @@ struct OptixBackend::Impl {
         owlGeomTypeSetIntersectProg(particleType, 0, module, "collision");
         owlGeomTypeSetIntersectProg(particleType, 1, module, "sphere");
         owlGeomTypeSetClosestHit(particleType, 1, module, "surface");
+        OWLVarDecl fluidVars[] = {
+            {"vertices", OWL_BUFPTR, OWL_OFFSETOF(FluidGeomData, vertices)},
+            {"normals", OWL_RAW_POINTER, OWL_OFFSETOF(FluidGeomData, normals)},
+            {nullptr}
+        };
+        fluidType = owlGeomTypeCreate(context, OWL_TRIANGLES, sizeof(FluidGeomData), fluidVars, -1);
+        owlGeomTypeSetClosestHit(fluidType, 1, module, "fluidSurface");
         OWLVarDecl meshVars[] = {
             {"vertices", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, vertices)},
             {"triangles", OWL_BUFPTR, OWL_OFFSETOF(MeshGeomData, triangles)},
@@ -164,6 +183,9 @@ struct OptixBackend::Impl {
     }
     ~Impl() {
         cudaStreamSynchronize(stream());
+        if (denoiser) optixDenoiserDestroy(denoiser);
+        if (denoiserState) cudaFree(reinterpret_cast<void*>(denoiserState));
+        if (scratch) cudaFree(reinterpret_cast<void*>(scratch));
         owlContextDestroy(context);
         cudaEventDestroy(cudaReady);
     }
@@ -177,6 +199,94 @@ struct OptixBackend::Impl {
     void run(OWLRayGen program, const LaunchData& data, int width, int height) {
         owlParamsSetRaw(params, "data", &data);
         owlLaunch2D(program, width, height, params);
+    }
+
+    void createDenoiser() {
+        if (denoiser) return; // already created 
+        static bool optixReady = false;
+        if (!optixReady) {
+            if (optixInit() != OPTIX_SUCCESS) throw std::runtime_error("optixInit failed");
+            optixReady = true;
+        }
+        OptixDenoiserOptions opt{};
+        // use guides?
+        opt.guideAlbedo = 0;
+        opt.guideNormal = 1;
+        OptixResult r = optixDenoiserCreate(owlContextGetOptixContext(context, 0), OPTIX_DENOISER_MODEL_KIND_HDR, &opt, &denoiser);
+        if (r != OPTIX_SUCCESS) throw std::runtime_error("optixDenoiserCreate failed");
+    }
+
+    void setupDenoiser(int w, int h) {
+        if (w == dnWidth && h == dnHeight) return;
+
+        // else set up for current image size 
+
+        cudaCheck(cudaDeviceSynchronize()); 
+        // since CUdeviceptr is an integer & need pointer for cudaFree
+        if (denoiserState) cudaFree(reinterpret_cast<void*>(denoiserState)); 
+        if (scratch) cudaFree(reinterpret_cast<void*>(scratch));
+
+        // compute GPU memory resources needed to execute denoiser
+        OptixDenoiserSizes returnSizes;
+        if (optixDenoiserComputeMemoryResources(denoiser, w, h, &returnSizes) != OPTIX_SUCCESS)
+            throw std::runtime_error("optixDenoiserComputeMemoryResources failed");
+
+        denoiserStateBytes = returnSizes.stateSizeInBytes;
+        scratchBytes = returnSizes.withoutOverlapScratchSizeInBytes;
+        cudaCheck(cudaMalloc(reinterpret_cast<void**>(&denoiserState), denoiserStateBytes));
+        cudaCheck(cudaMalloc(reinterpret_cast<void**>(&scratch), scratchBytes));
+
+        cudaStream_t stream = owlParamsGetCudaStream(params, 0);
+        if (optixDenoiserSetup(denoiser, stream, w, h, denoiserState, denoiserStateBytes, scratch, scratchBytes) != OPTIX_SUCCESS)
+            throw std::runtime_error("optixDenoiserSetup failed");
+
+        dnWidth = w;
+        dnHeight = h;
+    }
+
+    void invokeDenoiser(int w, int h, CUdeviceptr noisy, CUdeviceptr normal, CUdeviceptr denoised) {
+
+        cudaStream_t stream = owlParamsGetCudaStream(params, 0);
+
+        OptixDenoiserParams dnParams{}; // default params
+
+        OptixDenoiserGuideLayer dnGuides{};
+        // albedo, normal
+        OptixImage2D normalImg{};
+        normalImg.data = normal;
+        normalImg.width = w;
+        normalImg.height = h;
+        normalImg.pixelStrideInBytes = 12;
+        normalImg.rowStrideInBytes = w * 12;
+        normalImg.format = OPTIX_PIXEL_FORMAT_FLOAT3;
+
+        dnGuides.normal = normalImg;
+
+        OptixDenoiserLayer dnLayer{};
+        OptixImage2D noisyImg{};
+        noisyImg.data = noisy;
+        noisyImg.width = w;
+        noisyImg.height = h;
+        noisyImg.pixelStrideInBytes = 16;
+        noisyImg.rowStrideInBytes = w * 16;
+        noisyImg.format = OPTIX_PIXEL_FORMAT_FLOAT4;
+
+        OptixImage2D denoisedImg{};
+        denoisedImg.data = denoised;
+        denoisedImg.width = w;
+        denoisedImg.height = h;
+        denoisedImg.pixelStrideInBytes = 12;
+        denoisedImg.rowStrideInBytes = w * 12;
+        denoisedImg.format = OPTIX_PIXEL_FORMAT_FLOAT3;
+
+        dnLayer.input = noisyImg;
+        dnLayer.output = denoisedImg;
+
+        OptixResult r = optixDenoiserInvoke(denoiser, stream, &dnParams,
+            denoiserState, denoiserStateBytes,
+            &dnGuides, &dnLayer, 1, 0, 0, scratch, scratchBytes);
+
+        if (r != OPTIX_SUCCESS) throw std::runtime_error("optixDenoiserInvoke failed!");
     }
 };
 
@@ -255,6 +365,59 @@ void OptixBackend::setRenderParticles(Particle* particles, int count) {
     owlBuildSBT(m.context);
 }
 
+void OptixBackend::setFluidSurface(const Vec3* vertices, const Vec3* normals, int triangles) {
+    auto& m = *impl_;
+    if (triangles < 0) {
+        if (!m.fluidGroup) return;
+        owlGroupRelease(m.fluidGroup);
+        owlGeomRelease(m.fluid);
+        m.fluidGroup = nullptr;
+        m.fluid = nullptr;
+        owlBuildSBT(m.context);
+        return;
+    }
+    size_t count = std::max(triangles, 1);
+    bool changed = false;
+    if (3 * count > m.fluidCapacity) {
+        if (m.fluidVertices) owlBufferRelease(m.fluidVertices), owlBufferRelease(m.fluidIndices);
+        m.fluidCapacity = 3 * (count + count / 2);
+        std::vector<uint32_t> indices(m.fluidCapacity);
+        for (size_t i = 0; i < indices.size(); ++i) indices[i] = uint32_t(i);
+        m.fluidVertices = owlDeviceBufferCreate(m.context, OWL_FLOAT3, m.fluidCapacity, nullptr);
+        m.fluidIndices = owlDeviceBufferCreate(m.context, OWL_UINT3, m.fluidCapacity / 3, indices.data());
+        changed = true;
+    }
+    auto* target = static_cast<Vec3*>(const_cast<void*>(owlBufferGetPointer(m.fluidVertices, 0)));
+    if (triangles > 0)
+        cudaCheck(cudaMemcpy(target, vertices, 3 * count * sizeof(Vec3), cudaMemcpyDeviceToDevice));
+    else
+        cudaCheck(cudaMemset(target, 0, 3 * sizeof(Vec3)));
+    cudaCheck(cudaDeviceSynchronize());
+    if (!m.fluid) {
+        m.fluid = owlGeomCreate(m.context, m.fluidType);
+        changed = true;
+    }
+    owlTrianglesSetVertices(m.fluid, m.fluidVertices, 3 * count, sizeof(Vec3), 0);
+    owlTrianglesSetIndices(m.fluid, m.fluidIndices, count, 3 * sizeof(uint32_t), 0);
+    if (changed || normals != m.fluidNormals) {
+        owlGeomSetBuffer(m.fluid, "vertices", m.fluidVertices);
+        owlGeomSetPointer(m.fluid, "normals", normals);
+        m.fluidNormals = normals;
+        changed = true;
+    }
+    if (!m.fluidGroup) {
+        m.fluidGroup = owlTrianglesGeomGroupCreate(m.context, 1, &m.fluid, OPTIX_BUILD_FLAG_PREFER_FAST_BUILD);
+        changed = true;
+    }
+    owlGroupBuildAccel(m.fluidGroup);
+    if (changed) owlBuildSBT(m.context);
+}
+
+void OptixBackend::setWater(const Water& water, bool active) {
+    launch_.water = water;
+    launch_.waterSurface = active;
+}
+
 void OptixBackend::waitForCuda() {
     cudaCheck(cudaEventRecord(impl_->cudaReady, nullptr));
     cudaCheck(cudaStreamWaitEvent(impl_->stream(), impl_->cudaReady));
@@ -268,6 +431,14 @@ void OptixBackend::setView(View view, const unsigned* contactFlags, RenderBounda
 
 void OptixBackend::setMaterial(const Material& material) {
     launch_.material = material;
+}
+
+void OptixBackend::setWaterMaterial(const Material& material) {
+    launch_.waterMaterial = material;
+}
+
+void OptixBackend::setDenoise(bool denoise) {
+    launch_.denoise = denoise;
 }
 
 void OptixBackend::update(bool rebuild) {
@@ -329,11 +500,27 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
     launch_.pixels = devicePixels;
     launch_.camera = camera;
     launch_.samples = samples;
+
+    // 
+    size_t n = size_t(width * height);
+    if (noisyPixels_.size() != n) {
+        noisyPixels_.resize(n);
+        denoised_.resize(n);
+        normal_.resize(n);
+    }
+    launch_.noisyPixels = noisyPixels_.data();
+    launch_.normal = normal_.data();
+    
+    if (launch_.denoise && launch_.view == View::Path) { // if enabled 
+        impl_->createDenoiser();
+        impl_->setupDenoiser(width, height);
+    }
     
     auto& m = *impl_;
     LaunchData data = launch_;
-    if (m.meshGroup || m.gravelGroup) {
-        BvhChildren children{{m.particleInstance()}, 1};
+    if (m.meshGroup || m.gravelGroup || m.fluidGroup) {
+        BvhChildren children;
+        if (!m.fluidGroup) children.entries[children.count++] = m.particleInstance();
         if (m.meshGroup) {
             children.entries[children.count++] = {
                 owlGroupGetTraversable(m.meshGroup, 0), owlGroupGetSBTOffset(m.meshGroup)
@@ -346,10 +533,22 @@ void OptixBackend::renderTo(const Camera& camera, uint32_t* devicePixels,
                 m.gravelTree->accel.handle, owlGroupGetSBTOffset(m.gravelGroup)
             };
         }
+        if (m.fluidGroup) {
+            children.entries[children.count++] = {
+                owlGroupGetTraversable(m.fluidGroup, 0), owlGroupGetSBTOffset(m.fluidGroup)
+            };
+        }
         m.renderWorld.build(m.optixContext, m.stream(), children);
         data.world = m.renderWorld.accel.handle;
     }
     m.run(m.image, data, width, height);
+    if (data.denoise && launch_.view == View::Path) {
+        m.invokeDenoiser(width, height,
+            reinterpret_cast<CUdeviceptr>(noisyPixels_.data()),
+            reinterpret_cast<CUdeviceptr>(normal_.data()),
+            reinterpret_cast<CUdeviceptr>(denoised_.data()));
+        displayDenoised(denoised_.data(), devicePixels, width * height, launchStream());
+    }
 }
 
 std::vector<uint32_t> OptixBackend::render(const Camera& camera, int width,

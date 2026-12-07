@@ -162,6 +162,7 @@ namespace oops
                          profile, timings, gravel_ ? &coupling_ : nullptr, grid_.get());
             if (gravel_ && !gravelLocked_) gravel_->forcesReady_ = false;
             renderDirty_ = true;
+            surfaceDirty_ = true;
             return;
         }
         if (hasGranularContacts(settings.physics)) {
@@ -248,6 +249,8 @@ namespace oops
             backend_->setNeighborRadius(0.f);
         }
         renderDirty_ = false;
+        surfaceDirty_ = true;
+        fluidSpacing_ = settings.fluid.spacing > 0.f ? settings.fluid.spacing : std::cbrt(particles[0].mass / settings.fluid.restDensity);
         particles_.upload(particles);
         if (!meshList_.empty())
             refreshMeshes();
@@ -340,11 +343,36 @@ namespace oops
         backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr,
                           {settings.boxWidth, visibleWalls});
         backend_->setMaterial(material);
+        backend_->setWaterMaterial(waterMaterial);
+        updateSurface(display);
         backend_->waitForCuda();
         if (renderDirty_) {
             backend_->update(false);
             renderDirty_ = false;
         }
+    }
+
+    void Simulation::updateSurface(View display)
+    {
+        bool show = fluid_ && water.surface && (display == View::Path || display == View::Preview);
+        Water scaled = water;
+        scaled.absorption = water.absorption / (settings.boxWidth > 0.f ? settings.boxWidth : 1.f);
+        backend_->setWater(scaled, show);
+        if (!show) {
+            if (surfaceShown_) backend_->setFluidSurface(nullptr, nullptr, -1);
+            surfaceShown_ = false;
+            return;
+        }
+        bool reshaped = builtWater_.resolution != water.resolution || builtWater_.smoothing != water.smoothing
+                     || builtWater_.thickness != water.thickness || builtWater_.blur != water.blur;
+        if (surfaceShown_ && !surfaceDirty_ && !reshaped) return;
+        auto start = Clock::now();
+        surface_.build(particles_.data(), int(particles_.size()), fluidSpacing_, water);
+        backend_->setFluidSurface(surface_.vertices(), surface_.normals(), surface_.triangles());
+        surfaceMs_ = float(elapsed(start));
+        builtWater_ = water;
+        surfaceDirty_ = false;
+        surfaceShown_ = true;
     }
 
     std::vector<uint32_t> Simulation::render(int width, int height, int samples)
@@ -450,6 +478,10 @@ namespace oops
         auto wall = wallStates();
         for (size_t i = 0; i < wall.size(); ++i)
             if (wall[i].normalForce > 0.f) writeContact(walls, unsigned(i / 6), unsigned(i % 6), wall[i]);
+    }
+
+    void Simulation::toggleDenoise() {
+        backend_->setDenoise(denoise);
     }
 
 } // namespace oops
