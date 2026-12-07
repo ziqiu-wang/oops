@@ -156,7 +156,7 @@ OPTIX_CLOSEST_HIT_PROGRAM(fluidSurface)() {
     hit.inside = dot(geometric, direction) > 0.f;
     hit.normal = hit.inside ? -n : n;
     if (dot(hit.normal, direction) > -1.e-3f) hit.normal = hit.inside ? -geometric : geometric;
-    hit.albedo = Vec3(1.f);
+    hit.albedo = optixLaunchParams.waterMaterial.baseColor;
     hit.found = true;
     hit.fluid = true;
 }
@@ -417,13 +417,14 @@ OPTIX_RAYGEN_PROGRAM(image)() {
             }
 
             hitParticle = true;
+            const Material& m = hit.fluid ? data.waterMaterial : mat;
             // Attenuate by the distance traveled through the particle.
             if (hit.inside) {
-                throughput *= Vec3(expf(-mat.absorption.x * hit.t), expf(-mat.absorption.y * hit.t), expf(-mat.absorption.z * hit.t));
+                throughput *= Vec3(expf(-m.absorption.x * hit.t), expf(-m.absorption.y * hit.t), expf(-m.absorption.z * hit.t));
             }
 
             BsdfSample s;
-            if (!sampleMaterial(mat, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
+            if (!sampleMaterial(m, hit.albedo, hit.normal, -direction, hit.inside, state, s)) {
                 terminated = true;
                 break;
             }

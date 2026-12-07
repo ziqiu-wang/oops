@@ -42,6 +42,7 @@ public:
     View view = View::Path;
     bool showBoundaries = true;
     Material material;
+    Material waterMaterial{0.f, 0.02f, 1.f, 1.33f, Vec3(1.6f, 0.5f, 0.22f), 0.f, Vec3(0.35f, 0.6f, 0.9f)};
     void setMeshes(const std::vector<TriangleMesh>& worldMeshes, const std::vector<Vec3>& colors = {});
     const std::vector<TriangleMesh>& meshes() const { return meshList_; }
     void toggleDenoise();

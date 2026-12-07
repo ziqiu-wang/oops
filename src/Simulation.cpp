@@ -299,6 +299,7 @@ namespace oops
         backend_->setView(display, hasGranularContacts(settings.physics) ? contactFlags_.data() : nullptr,
                           {settings.boxWidth, visibleWalls});
         backend_->setMaterial(material);
+        backend_->setWaterMaterial(waterMaterial);
         updateSurface(display);
         if (settings.physics != Physics::Mochi) backend_->waitForCuda();
         if (fluidRenderDirty_) {

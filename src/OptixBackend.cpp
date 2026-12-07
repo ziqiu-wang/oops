@@ -365,6 +365,10 @@ void OptixBackend::setMaterial(const Material& material) {
     launch_.material = material;
 }
 
+void OptixBackend::setWaterMaterial(const Material& material) {
+    launch_.waterMaterial = material;
+}
+
 void OptixBackend::setDenoise(bool denoise) {
     launch_.denoise = denoise;
 }

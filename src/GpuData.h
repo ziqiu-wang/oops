@@ -69,6 +69,7 @@ struct LaunchData {
     bool denoise = false;
     float4* noisyPixels = nullptr; // non lossy raw pixel colors
     Vec3* normal = nullptr;
+    Material waterMaterial;
 };
 
 } // namespace oops
