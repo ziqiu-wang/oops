@@ -236,6 +236,33 @@ The **Fluid (PBF)** controls work as described above. **Gravel (history friction
 
 Use **Path traced** to edit the **Custom Material** controls.
 
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="25%">
+        <img src="img/water.png" width="100%" alt="Water material render">
+        <br>
+        <sub><b>Water</b></sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="img/diff_ior.png" width="100%" alt="Render with a different index of refraction">
+        <br>
+        <sub><b>Different IOR</b></sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="img/metallic.png" width="100%" alt="Metallic material render">
+        <br>
+        <sub><b>Metallic</b></sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="img/diffuse.png" width="100%" alt="Diffuse material render">
+        <br>
+        <sub><b>Diffuse</b></sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
 | Material control | What it changes |
 | --- | --- |
 | **Transmission** | Increases the share of light that can pass through a particle. It has the most visible effect on nonmetallic particles. |
