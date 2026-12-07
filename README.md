@@ -8,7 +8,7 @@ Drop a pile of gravel, release a column of water-like fluid, or send the wave in
   <table>
     <tr>
       <td align="center">
-        <img src="img/mixed_scene.gif" width="1000" alt="Granular-Fluid Mixed Scene"><br>
+        <img src="img/mixed_scene.gif" width="800" alt="Granular-Fluid Mixed Scene"><br>
       </td>
     </tr>
   </table>
@@ -108,7 +108,20 @@ Left-drag in the viewport to orbit, right-drag to pan, and scroll to zoom. Selec
 
 ### Granular
 
-![Granular tab with a granular column, friction settings, and playback controls](docs/assets/granular-tab.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="img/granular_scene.gif" width="100%" alt="Granular scene with basic Mochi physics (no friction)">
+        <sub>Granular Scene with Basic Mochi Physics (No Friction)</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="img/granular_friction.gif" width="100%" alt="Granular scene with history friction">
+        <sub>Granular Scene with History Friction</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 #### Granular material controls
 
@@ -157,9 +170,11 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
     <tr>
       <td align="center" width="40%">
         <img src="docs/assets/fluid-tab.png" width="100%" alt="PBF Fluid tab showing a dam-break scene with fluid solver controls">
+        <sub>Particle View</sub>
       </td>
       <td align="center" width="60%">
         <img src="img/pbf_scene.gif" width="100%" alt="Position Based Fluids dam break">
+        <sub>With Surface Mesh Reconstruction and Water Rendering</sub>
       </td>
     </tr>
   </table>
