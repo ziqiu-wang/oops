@@ -146,7 +146,9 @@ Choose a contact model under **Physics** and press **Reset** to apply the materi
 
 #### Granular scene builder
 
-![docs/assets/custom_scene.png](docs/assets/custom_scene.png)
+<div align="center">
+  <img src="docs/assets/custom_scene.png" alt="Custom scene">
+</div>
 
 | Control | What it changes |
 | --- | --- |
@@ -284,10 +286,22 @@ In fluid scenes, the **Water** section builds a smooth liquid surface from the p
 
 ### Mesh obstacles
 
-<p>
-<img height="250" src="docs/assets/custom_mesh.png" alt="Custom mesh obstacles in a granular scene">
-<img height="250" src="docs/assets/obj_loading.png" alt="A loaded OBJ mesh in the scene">
-</p>
+<div align="center">
+  <table>
+    <tr>
+      <td align="center" width="50%">
+        <img src="docs/assets/custom_mesh.png" width="100%" alt="Custom mesh obstacles in a granular scene">
+        <br>
+        <sub><b>Custom mesh</b> – obstacles in a granular scene</sub>
+      </td>
+      <td align="center" width="50%">
+        <img src="docs/assets/obj_loading.png" width="100%" alt="A loaded OBJ mesh in the scene">
+        <br>
+        <sub><b>OBJ loading</b> – a loaded mesh in the scene</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 Meshes are visible in all modes. Grains, including gravel in mixed scenes, collide with them. The fluid uses the container and gravel as boundaries and passes through the mesh triangles.
 
